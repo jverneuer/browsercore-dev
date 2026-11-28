@@ -13,7 +13,8 @@
  *      (vs the merge-base with origin/main) must be a Markdown doc or a
  *      plain-text doc (any *.txt under docs/, the root llm.txt), an image
  *      under docs/, test code (tests/, test/, any __tests__/ directory),
- *      something under .github/, or exactly tsconfig.test.json /
+ *      something under .github/, example code under examples/ (runnable docs,
+ *      not part of the published package), or exactly tsconfig.test.json /
  *      vitest.config.ts. package.json, package-lock.json, any *.lock file,
  *      src/, scripts/, bin/, fixtures and every other config or dotfile are
  *      published code and always require the bump (see validate-pr-paths.ts,
@@ -34,7 +35,7 @@ import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
-import { classifyChangedFiles, evaluateVersion, type PathClassification, type VersionDecision } from "./validate-pr-paths.js";
+import { classifyChangedFiles, evaluateVersion, parseNpmViewVersion, type PathClassification, type VersionDecision } from "./validate-pr-paths.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -125,10 +126,10 @@ async function npmView(name: string, range: string): Promise<Lookup> {
             encoding: "utf8",
             timeout: NPM_TIMEOUT_MS,
         });
-        const lines = stdout.trim().split("\n");
-        const version = lines.at(-1) ?? "";
-        const found = version.length > 0;
-        return { ok: found, version: found ? version : null };
+        // npm decorates the match (`<name>@<range> '0.2.8'`, or a quoted list
+        // for several) — report the resolved version, nothing else.
+        const version = parseNpmViewVersion(stdout);
+        return { ok: version !== null, version };
     } catch {
         return { ok: false, version: null };
     }

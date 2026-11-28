@@ -167,7 +167,7 @@ When a fix touches a lower-layer package, all downstream packages must bump thei
 - **Never skip a version** — each bump increments by exactly one. Going from `0.2.1` to `0.2.3` (skipping `0.2.2`) is forbidden. Every intermediate version must exist on npm.
 - **Minor/major bumps need confirmation** — any bump to the middle or first number (`y.x.x` → `y.(x+1).0` or `(y+1).0.0`) requires explicit user approval. These signal breaking changes or feature milestones and the user controls the narrative.
 - **Publish order matters** — upstream packages must publish before downstream packages can bump their deps. A version bump in a downstream package is only valid after the upstream version it references is live on npm.
-- **Docs/tests/CI-only PRs skip the bump** — per the PR template, enforced by `scripts/validate-pr.ts`: the version check applies only when published code changed. Every changed file must be markdown/docs text and images, `tests/`, `.github/`, `tsconfig.test.json`, or `vitest.config.ts` — nothing else; `package.json`, `scripts/`, `bin/` and every other config still require the bump.
+- **Docs/tests/CI-only PRs skip the bump** — per the PR template, enforced by `scripts/validate-pr.ts`: the version check applies only when published code changed. Every changed file must be markdown/docs text and images, `tests/`, `examples/`, `.github/`, `tsconfig.test.json`, or `vitest.config.ts` — nothing else; `package.json`, `scripts/`, `bin/` and every other config still require the bump.
 
 ### PR Health Verification
 

@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
     classifyChangedFiles,
     evaluateVersion,
+    parseNpmViewVersion,
     type PathClassification,
     type VersionEvaluationInput,
 } from "../scripts/validate-pr-paths.js";
@@ -61,6 +62,26 @@ describe("classifyChangedFiles — allowlist positives", () => {
         });
     });
 
+    it("exempts example code under examples/ (runnable docs, not published)", () => {
+        expect(classifyChangedFiles(["examples/demo.ts"])).toEqual({ kind: "docs-tests-ci-only" });
+    });
+
+    it("exempts example code at any depth under examples/", () => {
+        expect(classifyChangedFiles(["examples/a/b.md"])).toEqual({ kind: "docs-tests-ci-only" });
+    });
+
+    it("exempts a branch mixing docs, tests and examples", () => {
+        expect(
+            classifyChangedFiles([
+                "README.md",
+                "examples/demo.ts",
+                "examples/a/b.md",
+                "tests/foo.test.ts",
+                ".github/workflows/ci.yml",
+            ]),
+        ).toEqual({ kind: "docs-tests-ci-only" });
+    });
+
     it("exempts exactly tsconfig.test.json", () => {
         expect(classifyChangedFiles(["tsconfig.test.json"])).toEqual({ kind: "docs-tests-ci-only" });
     });
@@ -102,6 +123,15 @@ describe("classifyChangedFiles — exclusions (published code)", () => {
         expect(classifyChangedFiles(["tests/package.json"])).toEqual(offending(["tests/package.json"]));
     });
 
+    it("never exempts a manifest under examples/ either", () => {
+        expect(classifyChangedFiles(["examples/package.json"])).toEqual(offending(["examples/package.json"]));
+        expect(classifyChangedFiles(["examples/package-lock.json"])).toEqual(offending(["examples/package-lock.json"]));
+    });
+
+    it("never exempts a *.lock file under examples/ either", () => {
+        expect(classifyChangedFiles(["examples/pnpm.lock"])).toEqual(offending(["examples/pnpm.lock"]));
+    });
+
     it.each([
         ["src/x.ts"],
         ["scripts/x.ts"],
@@ -114,6 +144,9 @@ describe("classifyChangedFiles — exclusions (published code)", () => {
         ["not-tests/x.ts"],
         ["src/tests-helper.ts"],
         ["docs/x.ts"],
+        // examples/ is matched as a whole first segment only.
+        ["example/x.ts"],
+        ["src/examples/x.ts"],
         // The allowlist is closed: images and plain text are exempt only under
         // docs/, the test configs only at the root, CI only at the root .github/.
         ["src/logo.png"],
@@ -131,6 +164,12 @@ describe("classifyChangedFiles — aggregate behavior", () => {
         expect(
             classifyChangedFiles(["README.md", "src/x.ts", "tests/foo.test.ts", "scripts/x.ts"]),
         ).toEqual({ kind: "published-code", offending: ["scripts/x.ts", "src/x.ts"] });
+    });
+
+    it("classifies a mixed list with examples as published-code, exempting only the example paths", () => {
+        expect(
+            classifyChangedFiles(["README.md", "examples/demo.ts", "src/x.ts", "examples/a/b.md"]),
+        ).toEqual({ kind: "published-code", offending: ["src/x.ts"] });
     });
 
     it("de-duplicates offending paths", () => {
@@ -154,6 +193,59 @@ describe("classifyChangedFiles — aggregate behavior", () => {
 const offendingOf = (offending: readonly string[]): PathClassification => ({
     kind: "published-code",
     offending: [...offending].sort(),
+});
+
+describe("parseNpmViewVersion", () => {
+    it("reads the quoted version from a single-match `<name>@<range> '<version>'` line", () => {
+        expect(parseNpmViewVersion("@browsercore/contracts@^0.2.8 '0.2.8'\n")).toBe("0.2.8");
+    });
+
+    it("reads a bare version from an exact-version match", () => {
+        expect(parseNpmViewVersion("0.2.9\n")).toBe("0.2.9");
+    });
+
+    it("reads the version from a bare `<name> '<version>'` latest lookup", () => {
+        expect(parseNpmViewVersion("@browsercore/contracts '0.2.8'\n")).toBe("0.2.8");
+    });
+
+    it("takes the highest version from a quoted per-line list", () => {
+        expect(parseNpmViewVersion("'0.2.6'\n'0.2.7'\n'0.2.8'\n")).toBe("0.2.8");
+    });
+
+    it("takes the highest version from a `<name>@<resolved> '<version>'` list", () => {
+        const stdout = [
+            "@browsercore/contracts@0.2.6 '0.2.6'",
+            "@browsercore/contracts@0.2.7 '0.2.7'",
+            "@browsercore/contracts@0.2.8 '0.2.8'",
+            "",
+        ].join("\n");
+        expect(parseNpmViewVersion(stdout)).toBe("0.2.8");
+    });
+
+    it("takes the highest version from an unquoted ascending list", () => {
+        expect(parseNpmViewVersion("0.2.6\n0.2.7\n0.2.8\n")).toBe("0.2.8");
+    });
+
+    it("takes the highest version regardless of listing order", () => {
+        expect(parseNpmViewVersion("'0.2.8'\n'0.2.6'\n'0.2.7'\n")).toBe("0.2.8");
+    });
+
+    it("takes the highest version from a JSON array", () => {
+        expect(parseNpmViewVersion('["0.2.6","0.2.7","0.2.8"]')).toBe("0.2.8");
+    });
+
+    it("ignores blank lines around the match", () => {
+        expect(parseNpmViewVersion("\n  @browsercore/transport@0.2.9 '0.2.9'  \n\n")).toBe("0.2.9");
+    });
+
+    it("returns null for empty output", () => {
+        expect(parseNpmViewVersion("")).toBe(null);
+        expect(parseNpmViewVersion("\n \n")).toBe(null);
+    });
+
+    it("returns null when no line holds a version", () => {
+        expect(parseNpmViewVersion("npm error code E404\n")).toBe(null);
+    });
 });
 
 describe("evaluateVersion", () => {

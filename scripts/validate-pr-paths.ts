@@ -9,6 +9,9 @@
  *   1. classifyChangedFiles — which changed paths count as docs/tests/CI-only.
  *   2. evaluateVersion      — pass/warn/fail for the version checklist item,
  *                             given the npm version and the path classification.
+ *   3. parseNpmViewVersion  — the resolved version from `npm view
+ *                             <name>@<range> version` stdout, so validate-pr.ts
+ *                             reports versions, not npm's decorated lines.
  *
  * The PR template's rule: "`package.json` version bumped (patch) — only for
  * changes to published code; docs/tests/CI-only PRs skip this". The allowlist
@@ -87,6 +90,17 @@ function isCiConfig(segments: readonly string[]): boolean {
     return segments[0] === ".github";
 }
 
+/**
+ * Example code under examples/ is runnable documentation: it shows consumers
+ * how to use the published packages and ships in no package (nothing under
+ * examples/ is in the published `files`), so the PR template's docs-only
+ * exemption covers it. Whole first segment only — `example/` and a nested
+ * `src/examples/` are ordinary published code.
+ */
+function isExamplesDoc(segments: readonly string[]): boolean {
+    return segments[0] === "examples";
+}
+
 /** Exactly these two root configs exist only to run the tests. */
 function isTestOnlyRootConfig(path: string): boolean {
     return path === "tsconfig.test.json" || path === "vitest.config.ts";
@@ -98,6 +112,7 @@ function isExemptPath(path: string): boolean {
         || isDocsImage(path, segments)
         || isTestCode(segments)
         || isCiConfig(segments)
+        || isExamplesDoc(segments)
         || isTestOnlyRootConfig(path);
 }
 
@@ -161,6 +176,47 @@ function compareSemver(a: string, b: string): number | null {
     if (aMaj !== bMaj) { return aMaj - bMaj; }
     if (aMin !== bMin) { return aMin - bMin; }
     return aPat - bPat;
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// npm view stdout parsing — validate-pr.ts runs the subprocess, this module
+// owns the parsing so the pass lines report the version, not npm's decoration
+// ═══════════════════════════════════════════════════════════════════════════
+
+/** Highest of the given clean-semver versions, or null for an empty list. */
+function highestSemver(versions: readonly string[]): string | null {
+    let highest: string | null = null;
+    for (const version of versions) {
+        if (highest === null || (compareSemver(version, highest) ?? 0) > 0) {
+            highest = version;
+        }
+    }
+    return highest;
+}
+
+/**
+ * Extract the resolved version from `npm view <name>@<range> version` stdout.
+ * npm decorates its human output: a single match prints the whole
+ * `<name>@<range> '<version>'` line, a range matching several versions prints
+ * one quoted (or JSON-array) version per line, and an exact version may print
+ * bare. Return the highest semver found — the answer to "what does this range
+ * resolve to" — or null when the output names no version.
+ */
+export function parseNpmViewVersion(stdout: string): string | null {
+    const lines = stdout.split("\n").map((line) => line.trim()).filter((line) => line !== "");
+    if (lines.length === 0) { return null; }
+
+    // Quoted / JSON-array output: every quoted token that is a clean semver is
+    // a candidate version; decoration around it (name, range, brackets) is not.
+    const QUOTED_RE = /['"]([^'"]+)['"]/gu;
+    const quoted = [...stdout.matchAll(QUOTED_RE)]
+        .map((match) => match[1])
+        .filter((token): token is string => token !== undefined && semver(token) !== null);
+    const fromQuotes = highestSemver(quoted);
+    if (fromQuotes !== null) { return fromQuotes; }
+
+    // Bare output: one version per line (a single match, or an ascending list).
+    return highestSemver(lines.filter((line) => semver(line) !== null));
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
