@@ -8,10 +8,14 @@
  *
  *   1. classifyChangedFiles — which changed paths count as docs/tests/CI-only.
  *   2. evaluateVersion      — pass/warn/fail for the version checklist item,
- *                             given the npm version and the path classification.
+ *                             given the npm registry state and the path
+ *                             classification.
  *   3. parseNpmViewVersion  — the resolved version from `npm view
  *                             <name>@<range> version` stdout, so validate-pr.ts
  *                             reports versions, not npm's decorated lines.
+ *   4. classifyNpmViewFailure — whether a failed npm query means the package
+ *                             does not exist (authoritative E404) or cannot be
+ *                             verified (outage, unparsable output).
  *
  * The PR template's rule: "`package.json` version bumped (patch) — only for
  * changes to published code; docs/tests/CI-only PRs skip this". The allowlist
@@ -220,14 +224,45 @@ export function parseNpmViewVersion(stdout: string): string | null {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
+// npm failure classification — "package does not exist" vs "cannot know"
+// ═══════════════════════════════════════════════════════════════════════════
+
+/**
+ * What one `npm view` query concluded:
+ * - "resolved": the registry answered with a version.
+ * - "not-found": the registry ANSWERED that the package does not exist (npm's
+ *   E404) — the authoritative "never published".
+ * - "unverifiable": the registry could not be reached (connection refused,
+ *   timeout, npm missing) or its output named no version (e.g. a prerelease
+ *   latest). Nothing was learned — reading this as "never published" would
+ *   fail the version gate OPEN on an outage, so the gate refuses instead.
+ */
+export type NpmViewResult =
+    | { readonly kind: "resolved"; readonly version: string }
+    | { readonly kind: "not-found" }
+    | { readonly kind: "unverifiable" };
+
+/** npm prints `npm error code E404` as the first line of a 404 response. */
+const NPM_E404_RE = /^npm (?:error|ERR!) code E404$/mu;
+
+/**
+ * Classify a failed `npm view` attempt from its stderr. Only npm's own E404 is
+ * authoritative that the package does not exist; every other failure learns
+ * nothing about the registry's state.
+ */
+export function classifyNpmViewFailure(stderr: string): NpmViewResult {
+    return NPM_E404_RE.test(stderr) ? { kind: "not-found" } : { kind: "unverifiable" };
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
 // Version decision
 // ═══════════════════════════════════════════════════════════════════════════
 
 export interface VersionEvaluationInput {
     readonly pkgName: string;
     readonly localVersion: string;
-    /** Highest version currently on npm, or null when never published. */
-    readonly npmVersion: string | null;
+    /** What npm reported about the package's published versions. */
+    readonly npm: NpmViewResult;
     readonly classification: PathClassification;
 }
 
@@ -241,9 +276,20 @@ const MAX_LISTED_OFFENDERS = 10;
  * I/O happens in validate-pr.ts and arrives here as plain data.
  */
 export function evaluateVersion(input: VersionEvaluationInput): VersionDecision {
-    const { pkgName, localVersion, npmVersion, classification } = input;
+    const { pkgName, localVersion, npm, classification } = input;
 
-    // Package never published — nothing to bump above, local version is fine.
+    // FAIL CLOSED: a version we could neither confirm nor refute is not
+    // "never published" — refusing to validate is the only safe answer, so the
+    // gate cannot be talked into skipping the bump by a registry outage.
+    if (npm.kind === "unverifiable") {
+        return {
+            status: "fail",
+            message: `Could not verify ${pkgName} on npm (registry unreachable); refusing to validate`,
+        };
+    }
+
+    // Confirmed never published — nothing to bump above, local version is fine.
+    const npmVersion = npm.kind === "resolved" ? npm.version : null;
     if (npmVersion === null) {
         return { status: "pass", message: `${pkgName} is not yet on npm; version ${localVersion} is publishable` };
     }

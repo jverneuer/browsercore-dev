@@ -1,8 +1,10 @@
 import { describe, it, expect } from "vitest";
 import {
     classifyChangedFiles,
+    classifyNpmViewFailure,
     evaluateVersion,
     parseNpmViewVersion,
+    type NpmViewResult,
     type PathClassification,
     type VersionEvaluationInput,
 } from "../scripts/validate-pr-paths.js";
@@ -246,6 +248,130 @@ describe("parseNpmViewVersion", () => {
     it("returns null when no line holds a version", () => {
         expect(parseNpmViewVersion("npm error code E404\n")).toBe(null);
     });
+
+    it("returns null for a prerelease-only version (feeds the unverifiable route, not 'never published')", () => {
+        expect(parseNpmViewVersion("1.0.0-beta.1\n")).toBe(null);
+        expect(parseNpmViewVersion("@browsercore/x@next '1.0.0-beta.1'\n")).toBe(null);
+    });
+});
+
+describe("classifyNpmViewFailure — fake npm stderr, no network", () => {
+    it("reads npm's E404 as an authoritative not-found", () => {
+        const stderr = [
+            "npm error code E404",
+            "npm error 404 Not Found - GET https://registry.npmjs.org/@browsercore%2fno-such-pkg",
+            "npm error 404 '@browsercore/no-such-pkg@latest' is not in the npm registry.",
+            "npm error 404 Note that you can also install from a",
+            "npm error 404 tarball, folder, http url, or git url.",
+            "",
+        ].join("\n");
+        expect(classifyNpmViewFailure(stderr)).toEqual({ kind: "not-found" });
+    });
+
+    it("reads the legacy `npm ERR! code E404` spelling too", () => {
+        expect(classifyNpmViewFailure("npm ERR! code E404\nnpm ERR! 404 'x@latest' is not in the npm registry\n")).toEqual({
+            kind: "not-found",
+        });
+    });
+
+    it("reads a connection refusal as unverifiable (nothing was learned)", () => {
+        const stderr = [
+            "npm error code ECONNREFUSED",
+            "npm error syscall connect",
+            "npm error errno ECONNREFUSED",
+            "npm error network request to http://127.0.0.1:9/@browsercore%2fdev failed, reason: connect ECONNREFUSED",
+            "",
+        ].join("\n");
+        expect(classifyNpmViewFailure(stderr)).toEqual({ kind: "unverifiable" });
+    });
+
+    it("reads a timeout as unverifiable even with empty stderr", () => {
+        expect(classifyNpmViewFailure("")).toEqual({ kind: "unverifiable" });
+    });
+
+    it("reads any other npm error as unverifiable", () => {
+        expect(classifyNpmViewFailure("npm error code ETIMEDOUT\nnpm error syscall connect\n")).toEqual({
+            kind: "unverifiable",
+        });
+    });
+
+    it("does not mistake an E404 mention in a URL for a not-found verdict", () => {
+        expect(classifyNpmViewFailure("npm error network request to https://registry.npmjs.org/E404 failed\n")).toEqual({
+            kind: "unverifiable",
+        });
+    });
+});
+
+describe("evaluateVersion — fail-closed npm registry", () => {
+    const docsOnly: PathClassification = { kind: "docs-tests-ci-only" };
+    const publishedWith = (offending: readonly string[]): PathClassification => ({
+        kind: "published-code",
+        offending,
+    });
+
+    it("refuses to validate when the registry could not be reached (published-code change)", () => {
+        const decision = evaluateVersion({
+            pkgName: "@browsercore/dev",
+            localVersion: "0.2.4",
+            npm: { kind: "unverifiable" },
+            classification: publishedWith(["src/x.ts"]),
+        });
+        expect(decision).toEqual({
+            status: "fail",
+            message: "Could not verify @browsercore/dev on npm (registry unreachable); refusing to validate",
+        });
+    });
+
+    it("refuses to validate when the registry could not be reached (docs-only change too)", () => {
+        const decision = evaluateVersion({
+            pkgName: "@browsercore/dev",
+            localVersion: "0.2.3",
+            npm: { kind: "unverifiable" },
+            classification: docsOnly,
+        });
+        expect(decision.status).toBe("fail");
+        expect(decision.message).toContain("refusing to validate");
+    });
+
+    it("refuses to validate when npm's output names no parsable version", () => {
+        const decision = evaluateVersion({
+            pkgName: "@browsercore/dev",
+            localVersion: "0.2.4",
+            npm: { kind: "unverifiable" },
+            classification: publishedWith([]),
+        });
+        expect(decision.status).toBe("fail");
+    });
+
+    it("treats a confirmed not-found as never published", () => {
+        const decision = evaluateVersion({
+            pkgName: "@browsercore/new",
+            localVersion: "0.1.0",
+            npm: { kind: "not-found" },
+            classification: publishedWith(["src/x.ts"]),
+        });
+        expect(decision).toEqual({
+            status: "pass",
+            message: "@browsercore/new is not yet on npm; version 0.1.0 is publishable",
+        });
+    });
+
+    it("takes the NpmViewResult union as input (resolved shapes compile)", () => {
+        const shapes: readonly NpmViewResult[] = [
+            { kind: "resolved", version: "0.2.3" },
+            { kind: "not-found" },
+            { kind: "unverifiable" },
+        ];
+        for (const npm of shapes) {
+            const decision = evaluateVersion({
+                pkgName: "@browsercore/dev",
+                localVersion: "0.2.4",
+                npm,
+                classification: publishedWith(["src/x.ts"]),
+            });
+            expect(["pass", "fail"]).toContain(decision.status);
+        }
+    });
 });
 
 describe("evaluateVersion", () => {
@@ -263,26 +389,26 @@ describe("evaluateVersion", () => {
     }[] = [
         {
             name: "never-published package passes regardless of classification",
-            input: { pkgName: "@browsercore/dev", localVersion: "0.1.0", npmVersion: null, classification: docsOnly },
+            input: { pkgName: "@browsercore/dev", localVersion: "0.1.0", npm: { kind: "not-found" }, classification: docsOnly },
             status: "pass",
             message: "@browsercore/dev is not yet on npm; version 0.1.0 is publishable",
         },
         {
             name: "published-code change bumped above npm passes",
-            input: { pkgName: "@browsercore/dev", localVersion: "0.2.4", npmVersion: "0.2.3", classification: publishedWith(["src/x.ts"]) },
+            input: { pkgName: "@browsercore/dev", localVersion: "0.2.4", npm: { kind: "resolved", version: "0.2.3" }, classification: publishedWith(["src/x.ts"]) },
             status: "pass",
             message: "@browsercore/dev@0.2.4 is bumped above npm 0.2.3",
         },
         {
             name: "published-code change not bumped fails with the bump instruction",
-            input: { pkgName: "@browsercore/dev", localVersion: "0.2.3", npmVersion: "0.2.3", classification: publishedWith([]) },
+            input: { pkgName: "@browsercore/dev", localVersion: "0.2.3", npm: { kind: "resolved", version: "0.2.3" }, classification: publishedWith([]) },
             status: "fail",
             message:
                 "Version 0.2.3 is not bumped above npm version 0.2.3. Bump with: npm version patch --no-git-tag-version",
         },
         {
             name: "published-code change lowered below npm fails with the bump instruction",
-            input: { pkgName: "@browsercore/dev", localVersion: "0.2.2", npmVersion: "0.2.3", classification: publishedWith([]) },
+            input: { pkgName: "@browsercore/dev", localVersion: "0.2.2", npm: { kind: "resolved", version: "0.2.3" }, classification: publishedWith([]) },
             status: "fail",
             message:
                 "Version 0.2.2 is not bumped above npm version 0.2.3. Bump with: npm version patch --no-git-tag-version",
@@ -292,7 +418,7 @@ describe("evaluateVersion", () => {
             input: {
                 pkgName: "@browsercore/dev",
                 localVersion: "0.2.3",
-                npmVersion: "0.2.3",
+                npm: { kind: "resolved", version: "0.2.3" },
                 classification: publishedWith(["package.json", "scripts/x.ts"]),
             },
             status: "fail",
@@ -305,7 +431,7 @@ describe("evaluateVersion", () => {
             input: {
                 pkgName: "@browsercore/dev",
                 localVersion: "0.2.3",
-                npmVersion: "0.2.3",
+                npm: { kind: "resolved", version: "0.2.3" },
                 classification: publishedWith([
                     "a01.ts", "a02.ts", "a03.ts", "a04.ts", "a05.ts",
                     "a06.ts", "a07.ts", "a08.ts", "a09.ts", "a10.ts",
@@ -320,13 +446,13 @@ describe("evaluateVersion", () => {
         },
         {
             name: "docs-only change lowering the version fails",
-            input: { pkgName: "@browsercore/dev", localVersion: "0.2.2", npmVersion: "0.2.3", classification: docsOnly },
+            input: { pkgName: "@browsercore/dev", localVersion: "0.2.2", npm: { kind: "resolved", version: "0.2.3" }, classification: docsOnly },
             status: "fail",
             message: "@browsercore/dev: a docs/tests/CI-only change must not lower the version; npm is at 0.2.3",
         },
         {
             name: "docs-only change at the same version passes without a bump",
-            input: { pkgName: "@browsercore/dev", localVersion: "0.2.3", npmVersion: "0.2.3", classification: docsOnly },
+            input: { pkgName: "@browsercore/dev", localVersion: "0.2.3", npm: { kind: "resolved", version: "0.2.3" }, classification: docsOnly },
             status: "pass",
             message:
                 "@browsercore/dev: docs/tests/CI-only change — no version bump required (PR-template rule);"
@@ -334,7 +460,7 @@ describe("evaluateVersion", () => {
         },
         {
             name: "docs-only change that still bumps warns about a no-op release",
-            input: { pkgName: "@browsercore/dev", localVersion: "0.2.4", npmVersion: "0.2.3", classification: docsOnly },
+            input: { pkgName: "@browsercore/dev", localVersion: "0.2.4", npm: { kind: "resolved", version: "0.2.3" }, classification: docsOnly },
             status: "warn",
             message:
                 "Version is bumped to 0.2.4 although no published code changed;"
@@ -342,13 +468,13 @@ describe("evaluateVersion", () => {
         },
         {
             name: "non-semver local version warns even when the branch is docs-only",
-            input: { pkgName: "@browsercore/dev", localVersion: "0.2.3-beta.1", npmVersion: "0.2.3", classification: docsOnly },
+            input: { pkgName: "@browsercore/dev", localVersion: "0.2.3-beta.1", npm: { kind: "resolved", version: "0.2.3" }, classification: docsOnly },
             status: "warn",
             message: "Cannot compare local 0.2.3-beta.1 with npm 0.2.3 (non-semver); verify manually",
         },
         {
             name: "non-semver npm version warns on a published-code change too",
-            input: { pkgName: "@browsercore/dev", localVersion: "0.2.4", npmVersion: "next", classification: publishedWith(["src/x.ts"]) },
+            input: { pkgName: "@browsercore/dev", localVersion: "0.2.4", npm: { kind: "resolved", version: "next" }, classification: publishedWith(["src/x.ts"]) },
             status: "warn",
             message: "Cannot compare local 0.2.4 with npm next (non-semver); verify manually",
         },
