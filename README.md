@@ -29,14 +29,18 @@ For builds that emit declarations, extend `@browsercore/dev/tsconfig.build.base.
 To genuinely typecheck tests (vitest only transpiles them), add a `tsconfig.test.json` extending `@browsercore/dev/tsconfig.test.base.json` and wire it as the second half of `npm run typecheck`:
 
 ```json
-{ "extends": "@browsercore/dev/tsconfig.test.base.json" }
+{
+  "extends": "@browsercore/dev/tsconfig.test.base.json",
+  "compilerOptions": { "rootDir": "." },
+  "include": ["src/**/*.ts", "tests/**/*.ts"]
+}
 ```
 
 ```json
 "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit"
 ```
 
-The base includes `src/**/*.ts` + `tests/**/*.ts` under `noEmit` and **overrides `exclude`**. The repo tsconfig's `exclude: [..., "tests"]` (correct for builds) would otherwise nullify the test `include`, and the gate would silently typecheck zero test files.
+`rootDir` and `include` are declared by the consumer: relative paths in a tsconfig resolve against the file that declares them, so the base's own paths resolve inside the installed `@browsercore/dev` package and cannot match consumer files. The base sets `noEmit` and **overrides `exclude`** — the repo tsconfig's `exclude: [..., "tests"]` (correct for builds) would otherwise nullify the test `include`, and the gate would silently typecheck zero test files.
 
 ### vitest
 
