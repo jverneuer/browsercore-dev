@@ -40,7 +40,7 @@ To genuinely typecheck tests (vitest only transpiles them), add a `tsconfig.test
 "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit"
 ```
 
-`rootDir` and `include` are declared by the consumer: relative paths in a tsconfig resolve against the file that declares them, so the base's own paths resolve inside the installed `@browsercore/dev` package and cannot match consumer files. The base sets `noEmit` and **overrides `exclude`** — the repo tsconfig's `exclude: [..., "tests"]` (correct for builds) would otherwise nullify the test `include`, and the gate would silently typecheck zero test files.
+The base declares compilerOptions only (`noEmit`, declaration flags off). `rootDir` and `include` are declared by the consumer: relative paths in a tsconfig resolve against the file that declares them, so the base's own paths would resolve inside the installed `@browsercore/dev` package and could never match consumer files. Declare `exclude` locally only if you broaden `include` beyond the `src`/`tests` globs.
 
 ### vitest
 

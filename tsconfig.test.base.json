@@ -2,30 +2,22 @@
     // Shared TEST typecheck base for every @browsercore/* package — the second
     // half of the dual typecheck gate: `tsc -p tsconfig.test.json --noEmit`.
     //
-    // A consumer's tsconfig.test.json extends this base and declares its own
-    // rootDir and include:
+    // Position-independent by construction: this file declares
+    // compilerOptions only. Relative paths in a tsconfig resolve against the
+    // file that declares them, so any path declared here would resolve inside
+    // the installed @browsercore/dev package and could never match consumer
+    // files. A consumer's tsconfig.test.json therefore declares its own
+    // rootDir and include (exclude only to broaden it):
     //   {
     //     "extends": "@browsercore/dev/tsconfig.test.base.json",
     //     "compilerOptions": { "rootDir": "." },
     //     "include": ["src/**/*.ts", "tests/**/*.ts"]
     //   }
-    // Relative paths in a tsconfig resolve against the file that declares
-    // them, so this base's paths resolve inside the installed @browsercore/dev
-    // package and cannot match consumer files; the consumer's rootDir keeps
-    // root containment enforced on its own tree.
-    //
-    // `exclude` is DECLARED here on purpose instead of being inherited from the
-    // repo tsconfig: family tsconfigs exclude "tests" (so `npm run build` never
-    // compiles test files). If a test config extends the repo tsconfig without
-    // overriding exclude, its `include` of tests/** matches nothing and the
-    // gate silently typechecks zero test files.
     "extends": "./tsconfig.base.json",
     "compilerOptions": {
         "noEmit": true,
         "declaration": false,
         "declarationMap": false,
         "sourceMap": false
-    },
-    "include": ["src/**/*.ts", "tests/**/*.ts"],
-    "exclude": ["node_modules", "dist"]
+    }
 }

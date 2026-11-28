@@ -14,13 +14,14 @@
     // them must fail the gate like any other source (they previously escaped
     // every tsconfig).
     //
-    // rootDir is declared HERE for the same reason: relative paths in a
-    // tsconfig resolve against the file that declares them, so a rootDir in
-    // the base would point consumers at the installed @browsercore/dev
-    // package instead of their own repo root.
+    // rootDir, include, and exclude are declared HERE, not in the shared
+    // base: relative paths in a tsconfig resolve against the file that
+    // declares them, so base-declared paths would point consumers at the
+    // installed @browsercore/dev package instead of their own repo.
     "extends": "./tsconfig.test.base.json",
     "compilerOptions": {
         "rootDir": "."
     },
-    "include": ["src/**/*.ts", "tests/**/*.ts", "scripts/**/*.ts"]
+    "include": ["src/**/*.ts", "tests/**/*.ts", "scripts/**/*.ts"],
+    "exclude": ["node_modules", "dist"]
 }
