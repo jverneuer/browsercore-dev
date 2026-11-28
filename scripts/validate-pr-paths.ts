@@ -31,6 +31,17 @@
 // ═══════════════════════════════════════════════════════════════════════════
 
 /**
+ * Split `git diff -z --no-renames --name-only` stdout into paths. NUL output
+ * is the only form that is never C-quoted: with line output git quotes
+ * non-ASCII paths (`"tests/\303\274n\303\257code.ts"`), and the quoted bytes
+ * classify as a path whose first segment is literally `"tests` — a false
+ * refusal of a genuinely exempt test file.
+ */
+export function splitDiffPaths(stdout: string): readonly string[] {
+    return stdout.split("\0").filter((path) => path !== "");
+}
+
+/**
  * How a branch's changed files relate to the version checklist item:
  * - "docs-tests-ci-only": every changed path is on the exemption allowlist —
  *   the version bump is not required.
@@ -82,27 +93,31 @@ function isDocsImage(path: string, segments: readonly string[]): boolean {
 
 /**
  * Whole-segment matching only: `not-tests/x.ts` and `src/tests-helper.ts` are
- * NOT test code, but a `__tests__/` directory at any depth is.
+ * NOT test code, but a `__tests__/` directory at any depth is. The root test
+ * directories need a separator after the first segment too — a root-level
+ * FILE named `tests` is not a directory.
  */
 function isTestCode(segments: readonly string[]): boolean {
     const root = segments[0];
-    return (root !== undefined && TEST_ROOT_SEGMENTS.has(root)) || segments.includes(TEST_DIR_SEGMENT);
+    const inRootTestDir = root !== undefined && segments.length > 1 && TEST_ROOT_SEGMENTS.has(root);
+    return inRootTestDir || segments.includes(TEST_DIR_SEGMENT);
 }
 
-/** Anything under .github/ is CI wiring, never published. */
+/** Anything under .github/ is CI wiring, never published. A root-level FILE named `.github` is not. */
 function isCiConfig(segments: readonly string[]): boolean {
-    return segments[0] === ".github";
+    return segments.length > 1 && segments[0] === ".github";
 }
 
 /**
  * Example code under examples/ is runnable documentation: it shows consumers
  * how to use the published packages and ships in no package (nothing under
  * examples/ is in the published `files`), so the PR template's docs-only
- * exemption covers it. Whole first segment only — `example/` and a nested
- * `src/examples/` are ordinary published code.
+ * exemption covers it. Whole first segment only, and only with a separator
+ * after it — `example/`, a nested `src/examples/` and a root-level FILE named
+ * `examples` are ordinary published code.
  */
 function isExamplesDoc(segments: readonly string[]): boolean {
-    return segments[0] === "examples";
+    return segments.length > 1 && segments[0] === "examples";
 }
 
 /** Exactly these two root configs exist only to run the tests. */

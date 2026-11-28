@@ -38,7 +38,7 @@
 import { execFile, type ExecException, type ExecFileOptionsWithStringEncoding } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { resolve as resolvePath } from "node:path";
-import { classifyChangedFiles, evaluateVersion, parseNpmViewVersion, classifyNpmViewFailure, type NpmViewResult, type PathClassification, type VersionDecision } from "./validate-pr-paths.js";
+import { classifyChangedFiles, evaluateVersion, parseNpmViewVersion, classifyNpmViewFailure, splitDiffPaths, type NpmViewResult, type PathClassification, type VersionDecision } from "./validate-pr-paths.js";
 
 const NPM_TIMEOUT_MS = 30_000;
 
@@ -197,9 +197,14 @@ async function changedFilesRelativeToOriginMain(repoPath: string): Promise<reado
     // like a tests-only change while the published package loses the module).
     // With --no-renames both the old and the new path are listed, and the
     // destination alone cannot classify the change.
-    const diff = await runGit(repoPath, ["diff", "--no-renames", "--name-only", mergeBase, "HEAD"]);
+    //
+    // `-z` matters too: line output C-quotes non-ASCII paths
+    // (`"tests/\303\274n\303\257code.ts"`), and the quoted bytes would
+    // classify as a path starting with `"tests` — a false refusal. NUL
+    // output is always the raw path.
+    const diff = await runGit(repoPath, ["diff", "-z", "--no-renames", "--name-only", mergeBase, "HEAD"]);
     if (!diff.ok) { return null; }
-    return diff.stdout.split("\n").map((line) => line.trim()).filter((line) => line !== "");
+    return splitDiffPaths(diff.stdout);
 }
 
 function classifyChangedFilesOutcome(files: readonly string[] | null): ChangedFilesOutcome {

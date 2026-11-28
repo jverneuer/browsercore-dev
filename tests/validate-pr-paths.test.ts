@@ -4,6 +4,7 @@ import {
     classifyNpmViewFailure,
     evaluateVersion,
     parseNpmViewVersion,
+    splitDiffPaths,
     type NpmViewResult,
     type PathClassification,
     type VersionEvaluationInput,
@@ -149,6 +150,12 @@ describe("classifyChangedFiles — exclusions (published code)", () => {
         // examples/ is matched as a whole first segment only.
         ["example/x.ts"],
         ["src/examples/x.ts"],
+        // A root-level FILE whose name collides with an exempt directory is
+        // NOT the directory — a first segment with no separator after it.
+        [".github"],
+        ["examples"],
+        ["tests"],
+        ["test"],
         // The allowlist is closed: images and plain text are exempt only under
         // docs/, the test configs only at the root, CI only at the root .github/.
         ["src/logo.png"],
@@ -158,6 +165,27 @@ describe("classifyChangedFiles — exclusions (published code)", () => {
         ["docs/.github/workflows/ci.yml"],
     ])("treats %s as published code", (file) => {
         expect(classifyChangedFiles([file])).toEqual(offending([file]));
+    });
+});
+
+describe("splitDiffPaths — NUL-separated git output", () => {
+    it("splits NUL-terminated output and drops the trailing empty entry", () => {
+        expect(splitDiffPaths("src/index.ts\0tests/moved.ts\0")).toEqual(["src/index.ts", "tests/moved.ts"]);
+    });
+
+    it("keeps non-ASCII paths as the raw text git wrote (never C-quoted)", () => {
+        expect(splitDiffPaths("tests/ünïcode.ts\0")).toEqual(["tests/ünïcode.ts"]);
+        expect(classifyChangedFiles(splitDiffPaths("tests/ünïcode.ts\0"))).toEqual({
+            kind: "docs-tests-ci-only",
+        });
+    });
+
+    it("keeps paths containing spaces and quotes intact", () => {
+        expect(splitDiffPaths('tests/with "space".ts\0docs/a b.md\0')).toEqual(['tests/with "space".ts', "docs/a b.md"]);
+    });
+
+    it("returns an empty list for empty output", () => {
+        expect(splitDiffPaths("")).toEqual([]);
     });
 });
 
