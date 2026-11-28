@@ -1,4 +1,4 @@
-import { getMemoryDb } from "./memory-db.ts";
+import { getMemoryDb } from "./memory-db.js";
 
 async function main() {
     const db = await getMemoryDb();

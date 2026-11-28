@@ -1,0 +1,10 @@
+{
+    // Nearest tsconfig for scripts/** — oxlint's type-aware pass and editors
+    // discover the closest tsconfig.json for each file, and the repo root
+    // config excludes scripts (it models the published package). Extending
+    // the repo's test gate config keeps the strict flags identical to the
+    // `npm run typecheck` program, which includes scripts/** via
+    // tsconfig.test.json.
+    "extends": "../tsconfig.test.json",
+    "include": ["**/*.ts"]
+}

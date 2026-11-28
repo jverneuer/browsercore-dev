@@ -57,7 +57,7 @@ for (const line of lines) {
         const key = cat.label;
         if (!buckets.has(key)) buckets.set(key, []);
         const safeScope = scope ? escapeMentions(scope) : scope;
-        const safeDesc = escapeMentions(desc);
+        const safeDesc = escapeMentions(desc ?? "");
         const formatted = safeScope
             ? `**${safeScope}**: ${safeDesc}`
             : safeDesc;

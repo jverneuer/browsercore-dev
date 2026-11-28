@@ -10,7 +10,7 @@
  *   npx tsx scripts/memory-contextpack.ts protocol-engineer  # regenerate one
  */
 
-import { getMemoryDb, ensureSchema, listFacts, type FactRow, type Scope } from "./memory-db.ts";
+import { getMemoryDb, ensureSchema, listFacts, type FactRow, type Scope } from "./memory-db.js";
 import { readFileSync, writeFileSync, existsSync, readdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";

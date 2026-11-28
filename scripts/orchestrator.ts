@@ -31,7 +31,6 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const BASEMENT = join(__dirname, "..", "..");
 const GRAPH_PATH = join(__dirname, "..", "workspace", "graph.json");
 
 interface GraphNode {
@@ -246,7 +245,6 @@ function cmdBumpPlan(pkg: string): void {
 
         for (const p of pkgs.sort()) {
             const n = graph.nodes[p]!;
-            const repoDir = join(BASEMENT, n.dir);
 
             if (isDirect) {
                 console.log(`  ${n.name}@${n.version} (${n.repo})`);

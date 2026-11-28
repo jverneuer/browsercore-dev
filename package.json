@@ -1,6 +1,6 @@
 {
     "name": "@browsercore/dev",
-    "version": "0.2.3",
+    "version": "0.2.4",
     "description": "Shared build, lint, test, and coverage tooling for the @browsercore/* packages.",
     "license": "MIT",
     "repository": {
@@ -52,7 +52,7 @@
         "build": "tsc -p tsconfig.build.json",
         "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
         "test": "vitest run",
-        "lint": "oxlint --type-aware src/",
+        "lint": "oxlint --type-aware src/ scripts/",
         "clean": "rm -rf dist coverage",
         "prepublishOnly": "npm run clean && npm run build",
         "graph": "npx tsx scripts/resolve-graph.ts",

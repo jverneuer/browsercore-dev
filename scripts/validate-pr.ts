@@ -8,8 +8,23 @@
  * open any PR until every check here passes.
  *
  * Checks:
- *   1. Version bumped above the version currently on npm
- *   2. Every @browsercore/* dependency resolves on the npm registry
+ *   1. Version bumped above the version currently on npm — enforced unless the
+ *      branch is docs/tests/CI-only per the PR template: EVERY changed file
+ *      (vs the merge-base with origin/main, renames counted on both sides)
+ *      must be a Markdown doc or a plain-text doc (any *.txt under docs/, the
+ *      root llm.txt), an image under docs/, test code (tests/, test/, any
+ *      __tests__/ directory), something under .github/, example code under
+ *      examples/ (runnable docs, not part of the published package), or
+ *      exactly tsconfig.test.json / vitest.config.ts. package.json,
+ *      package-lock.json, any *.lock file, src/, scripts/, bin/, fixtures and
+ *      every other config or dotfile are published code and always require the
+ *      bump (see validate-pr-paths.ts, the pure decision core this check
+ *      delegates to). A docs/tests/CI-only branch must also not LOWER the
+ *      version. If npm cannot be reached or its answer cannot be parsed, the
+ *      version check FAILS — an unverified registry never counts as "never
+ *      published".
+ *   2. Every @browsercore/* dependency resolves on the npm registry (a
+ *      registry outage warns instead, because it proves nothing either way)
  *   3. Working tree is clean (no uncommitted changes)
  *   4. Branch name matches the conventional prefix pattern
  *   5. No stray local branches (warning, not a failure)
@@ -20,47 +35,12 @@
  * Exit codes: 0 = safe to open PR, 1 = validation failed.
  */
 
-import { execFile } from "node:child_process";
+import { execFile, type ExecException, type ExecFileOptionsWithStringEncoding } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
-import { promisify } from "node:util";
-
-const execFileAsync = promisify(execFile);
+import { resolve as resolvePath } from "node:path";
+import { classifyChangedFiles, evaluateVersion, parseNpmViewVersion, classifyNpmViewFailure, splitDiffPaths, type NpmViewResult, type PathClassification, type VersionDecision } from "./validate-pr-paths.js";
 
 const NPM_TIMEOUT_MS = 30_000;
-
-// ═══════════════════════════════════════════════════════════════════════════
-// Branded primitives — make invalid version data unrepresentable (standard §13)
-// ═══════════════════════════════════════════════════════════════════════════
-
-/** A string validated to match the numeric X.Y.Z semver core. */
-type SemverVersion = string & { readonly __brand: "SemverVersion" };
-
-const SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)$/u;
-
-function semver(raw: string): SemverVersion | null {
-    return SEMVER_RE.test(raw) ? (raw as SemverVersion) : null;
-}
-
-function semverParts(v: SemverVersion): readonly [number, number, number] {
-    const parts = v.split(".").map(Number);
-    return [parts[0] ?? 0, parts[1] ?? 0, parts[2] ?? 0] as const;
-}
-
-/**
- * Negative => a < b, 0 => equal, positive => a > b.
- * Returns null if either side is not a clean numeric semver.
- */
-function compareSemver(a: string, b: string): number | null {
-    const sa = semver(a);
-    const sb = semver(b);
-    if (!sa || !sb) { return null; }
-    const [aMaj, aMin, aPat] = semverParts(sa);
-    const [bMaj, bMin, bPat] = semverParts(sb);
-    if (aMaj !== bMaj) { return aMaj - bMaj; }
-    if (aMin !== bMin) { return aMin - bMin; }
-    return aPat - bPat;
-}
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Result model — discriminated union, one status per check (standard §6)
@@ -94,7 +74,7 @@ type PackageResult = { readonly ok: true; readonly pkg: PackageJson } | { readon
 function readPackageJson(repoPath: string): PackageResult {
     let raw: string;
     try {
-        raw = readFileSync(resolve(repoPath, "package.json"), "utf8");
+        raw = readFileSync(resolvePath(repoPath, "package.json"), "utf8");
     } catch {
         return { ok: false, reason: `No readable package.json in ${repoPath}` };
     }
@@ -134,26 +114,45 @@ function isStringRecord(value: unknown): value is Record<string, string> {
 // npm + git subprocess helpers
 // ═══════════════════════════════════════════════════════════════════════════
 
-interface Lookup {
-    readonly ok: boolean;
-    /** Resolved version string when ok, otherwise null. */
-    readonly version: string | null;
+/** The part of one subprocess's outcome the gate decides on. */
+interface ExecOutcome {
+    /** Null iff the process exited successfully. */
+    readonly error: ExecException | null;
+    readonly stdout: string;
+    readonly stderr: string;
+}
+
+/**
+ * execFile that collects all three outcomes instead of rejecting. The npm
+ * failure classification needs the stderr NEXT TO the error (promisify's
+ * rejection object would also carry it, but a plain resolved triple keeps the
+ * classification a pure function of data).
+ */
+function execCommand(command: string, args: readonly string[], options: ExecFileOptionsWithStringEncoding): Promise<ExecOutcome> {
+    return new Promise((resolve) => {
+        execFile(command, args, options, (error, stdout, stderr) => {
+            resolve({ error, stdout, stderr });
+        });
+    });
 }
 
 /** Query the npm registry for the highest version of `name` matching `range`. */
-async function npmView(name: string, range: string): Promise<Lookup> {
-    try {
-        const { stdout } = await execFileAsync("npm", ["view", `${name}@${range}`, "version"], {
-            encoding: "utf8",
-            timeout: NPM_TIMEOUT_MS,
-        });
-        const lines = stdout.trim().split("\n");
-        const version = lines.at(-1) ?? "";
-        const found = version.length > 0;
-        return { ok: found, version: found ? version : null };
-    } catch {
-        return { ok: false, version: null };
+async function npmView(name: string, range: string): Promise<NpmViewResult> {
+    const { error, stdout, stderr } = await execCommand("npm", ["view", `${name}@${range}`, "version"], {
+        encoding: "utf8",
+        timeout: NPM_TIMEOUT_MS,
+    });
+    if (error !== null) {
+        // Connection refused, timeout, npm missing — or the package genuinely
+        // not existing (E404). Only the classification can tell, and only the
+        // E404 may stand for "never published".
+        return classifyNpmViewFailure(stderr);
     }
+    // npm decorates the match (`<name>@<range> '0.2.8'`, or a quoted list
+    // for several) — report the resolved version, nothing else. Output with no
+    // parsable version (e.g. a prerelease-only latest) verified nothing.
+    const version = parseNpmViewVersion(stdout);
+    return version === null ? { kind: "unverifiable" } : { kind: "resolved", version };
 }
 
 interface GitResult {
@@ -162,36 +161,91 @@ interface GitResult {
 }
 
 async function runGit(repoPath: string, args: readonly string[]): Promise<GitResult> {
-    try {
-        const { stdout } = await execFileAsync("git", args, { cwd: repoPath, encoding: "utf8" });
-        return { ok: true, stdout };
-    } catch {
-        return { ok: false, stdout: "" };
-    }
+    const { error, stdout } = await execCommand("git", args, { cwd: repoPath, encoding: "utf8" });
+    return { ok: error === null, stdout };
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// Check 1 — version bumped above npm
+// Changed-file boundary — the git output the version exemption is decided on
 // ═══════════════════════════════════════════════════════════════════════════
 
-async function checkVersionBump(pkg: PackageJson): Promise<CheckResult> {
-    const published = await npmView(pkg.name, "latest");
-    // Package never published — nothing to bump above, local version is fine.
-    if (!published.ok || published.version === null) {
-        return pass("version", `${pkg.name} is not yet on npm; version ${pkg.version} is publishable`);
+/**
+ * What the diff against origin/main lets us decide about the version check:
+ * - "undetermined": no merge-base — the exemption cannot be proven, so the
+ *   check falls back to the strict always-bump rule (with a warning).
+ * - "empty": the branch has no changes relative to origin/main — a hard fail.
+ * - "classified": the changed files classified by validate-pr-paths.ts.
+ */
+type ChangedFilesOutcome =
+    | { readonly kind: "undetermined" }
+    | { readonly kind: "empty" }
+    | { readonly kind: "classified"; readonly classification: PathClassification };
+
+/** merge-base prints a full object name (SHA-1 = 40, SHA-256 = 64 hex chars). */
+const COMMIT_HASH_RE = /^[0-9a-f]{40,64}$/iu;
+
+async function changedFilesRelativeToOriginMain(repoPath: string): Promise<readonly string[] | null> {
+    // Best-effort refresh: an offline or shallow clone must still gate, and a
+    // stale origin/main only risks a stale exemption baseline.
+    await runGit(repoPath, ["fetch", "origin", "main", "--quiet"]);
+    const base = await runGit(repoPath, ["merge-base", "origin/main", "HEAD"]);
+    const mergeBase = base.ok ? base.stdout.trim() : "";
+    // The hash is fed back as a git argument — validate it before use (§12).
+    if (!COMMIT_HASH_RE.test(mergeBase)) { return null; }
+    // `--no-renames` is load-bearing: with rename detection a PURE rename lists
+    // only its DESTINATION (`git mv src/index.ts tests/moved.ts` would look
+    // like a tests-only change while the published package loses the module).
+    // With --no-renames both the old and the new path are listed, and the
+    // destination alone cannot classify the change.
+    //
+    // `-z` matters too: line output C-quotes non-ASCII paths
+    // (`"tests/\303\274n\303\257code.ts"`), and the quoted bytes would
+    // classify as a path starting with `"tests` — a false refusal. NUL
+    // output is always the raw path.
+    const diff = await runGit(repoPath, ["diff", "-z", "--no-renames", "--name-only", mergeBase, "HEAD"]);
+    if (!diff.ok) { return null; }
+    return splitDiffPaths(diff.stdout);
+}
+
+function classifyChangedFilesOutcome(files: readonly string[] | null): ChangedFilesOutcome {
+    if (files === null) { return { kind: "undetermined" }; }
+    if (files.length === 0) { return { kind: "empty" }; }
+    return { kind: "classified", classification: classifyChangedFiles(files) };
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Check 1 — version bumped above npm, unless the branch is docs/tests/CI-only
+// ═══════════════════════════════════════════════════════════════════════════
+
+/** The pure decision carries no check kind — tag it for the report here. */
+const asVersionResult = (decision: VersionDecision): CheckResult => ({ kind: "version", ...decision });
+
+async function checkVersionBump(pkg: PackageJson, changedFiles: ChangedFilesOutcome): Promise<readonly CheckResult[]> {
+    // Fail fast BEFORE any npm I/O: an empty diff is already a hard fail and
+    // the registry answer would go unused.
+    if (changedFiles.kind === "empty") {
+        return [fail("version", "Branch has no file changes relative to origin/main")];
     }
 
-    const ordering = compareSemver(pkg.version, published.version);
-    if (ordering === null) {
-        return warn("version", `Cannot compare local ${pkg.version} with npm ${published.version} (non-semver); verify manually`);
-    }
-    if (ordering <= 0) {
-        return fail(
-            "version",
-            `Version ${pkg.version} is not bumped above npm version ${published.version}. Bump with: npm version patch --no-git-tag-version`,
-        );
-    }
-    return pass("version", `${pkg.name}@${pkg.version} is bumped above npm ${published.version}`);
+    const npm = await npmView(pkg.name, "latest");
+
+    // Without the changed-file list the exemption cannot be proven, so fall
+    // back to the strict always-bump rule (the warning below says why).
+    const classification: PathClassification = changedFiles.kind === "classified"
+        ? changedFiles.classification
+        : { kind: "published-code", offending: [] };
+    const results: CheckResult[] = changedFiles.kind === "undetermined"
+        ? [warn("version", "Could not determine the changed files relative to origin/main; requiring the version bump")]
+        : [];
+
+    // An unverifiable registry turns the version decision into a fail (the
+    // pure core refuses to read it as "never published") — no extra handling.
+    return [...results, asVersionResult(evaluateVersion({
+        pkgName: pkg.name,
+        localVersion: pkg.version,
+        npm,
+        classification,
+    }))];
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -227,18 +281,32 @@ async function checkSingleDependency(name: string, spec: string): Promise<CheckR
     }
 
     const match = await npmView(name, dep.range);
-    if (match.ok && match.version) {
+    if (match.kind === "resolved") {
         return pass("dependency", `${name}@${spec} resolves to ${match.version} on npm`);
     }
 
-    // Range did not resolve — disambiguate "missing version" from "registry unreachable".
-    const latest = await npmView(name, "latest");
-    if (latest.ok && latest.version) {
-        return fail(
-            "dependency",
-            `Dependency ${name}@${spec} does not exist on npm. Latest published is ${latest.version}. Either publish it first or use a version that exists.`,
-        );
+    if (match.kind === "not-found") {
+        // The range did not resolve and the registry answered — disambiguate a
+        // missing version from a missing package.
+        const latest = await npmView(name, "latest");
+        if (latest.kind === "resolved") {
+            return fail(
+                "dependency",
+                `Dependency ${name}@${spec} does not exist on npm. Latest published is ${latest.version}. Either publish it first or use a version that exists.`,
+            );
+        }
+        if (latest.kind === "not-found") {
+            return fail(
+                "dependency",
+                `Dependency ${name}@${spec} does not exist on npm. Either publish it first or use a version that exists.`,
+            );
+        }
     }
+
+    // Unverifiable (registry unreachable): proves nothing either way, so warn
+    // instead of asserting — a warning is visible and CI's install still runs,
+    // unlike the version check, whose false "never published" silently skips a
+    // release and therefore fails closed.
     return warn("dependency", `Could not verify ${name}@${spec} on npm (registry unreachable); verify manually`);
 }
 
@@ -308,15 +376,22 @@ async function checkStrayBranches(repoPath: string, currentBranch: string): Prom
 // Orchestration — run all checks in parallel (npm calls are the slow path)
 // ═══════════════════════════════════════════════════════════════════════════
 
-async function runAllChecks(repoPath: string, branch: string, pkg: PackageJson): Promise<readonly CheckResult[]> {
-    const [version, deps, worktree, branchName, stray] = await Promise.all([
-        checkVersionBump(pkg),
+async function runAllChecks(
+    repoPath: string,
+    branch: string,
+    pkg: PackageJson,
+    changedFiles: ChangedFilesOutcome,
+): Promise<readonly CheckResult[]> {
+    // Pure synchronous check — there is nothing to await, so it stays out of
+    // the npm/git fan-out.
+    const branchName = checkBranchName(branch);
+    const [version, deps, worktree, stray] = await Promise.all([
+        checkVersionBump(pkg, changedFiles),
         checkDependencies(pkg),
         checkWorktreeClean(repoPath),
-        checkBranchName(branch),
         checkStrayBranches(repoPath, branch),
     ]);
-    return [version, ...deps, worktree, branchName, stray];
+    return [...version, ...deps, worktree, branchName, stray];
 }
 
 function report(results: readonly CheckResult[]): number {
@@ -325,6 +400,13 @@ function report(results: readonly CheckResult[]): number {
 
     if (failures.length === 0) {
         console.log("✅ ALL CHECKS PASSED — safe to open PR");
+        // Audit trail: show WHY each check passed, so a docs/tests/CI-only
+        // version exemption (or a plain bump) is visible in the gate output.
+        for (const r of results) {
+            if (r.status === "pass") {
+                console.log(`   ✓ [${r.kind}] ${r.message}`);
+            }
+        }
         for (const w of warnings) {
             console.log(`   ⚠  [${w.kind}] ${w.message}`);
         }
@@ -368,14 +450,18 @@ async function main(): Promise<void> {
         process.exit(1);
     }
 
-    const repoPath = resolve(parsed.repo);
+    const repoPath = resolvePath(parsed.repo);
     const pkgResult = readPackageJson(repoPath);
     if (!pkgResult.ok) {
         console.error(`❌ VALIDATION FAILED\n   ✗ ${pkgResult.reason}`);
         process.exit(1);
     }
 
-    const results = await runAllChecks(repoPath, parsed.branch, pkgResult.pkg);
+    // The version check needs the branch's changed files, so the diff is taken
+    // before the checks fan out (git is fast; the npm calls stay parallel).
+    const changedFiles = classifyChangedFilesOutcome(await changedFilesRelativeToOriginMain(repoPath));
+
+    const results = await runAllChecks(repoPath, parsed.branch, pkgResult.pkg, changedFiles);
     process.exit(report(results));
 }
 

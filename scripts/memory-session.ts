@@ -11,7 +11,7 @@
  *   npx tsx scripts/memory-session.ts recent   # show recent activity (24h)
  */
 
-import { getMemoryDb, ensureSchema, getActiveTasks, getOpenQuestions, getRecentEvidence, now } from "./memory-db.ts";
+import { getMemoryDb, ensureSchema, getActiveTasks, getOpenQuestions, getRecentEvidence, now } from "./memory-db.js";
 
 const DAY_SECONDS = 86400;
 
