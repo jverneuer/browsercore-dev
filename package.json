@@ -52,7 +52,7 @@
         "build": "tsc -p tsconfig.build.json",
         "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
         "test": "vitest run",
-        "lint": "oxlint --type-aware src/",
+        "lint": "oxlint --type-aware src/ scripts/",
         "clean": "rm -rf dist coverage",
         "prepublishOnly": "npm run clean && npm run build",
         "graph": "npx tsx scripts/resolve-graph.ts",

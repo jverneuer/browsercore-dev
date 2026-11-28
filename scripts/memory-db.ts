@@ -1,14 +1,14 @@
 /**
  * memory-db.ts — Turso embedded DB client for the @browsercore agentic memory system.
  *
- * Connection: local .memory/browsercore.db file.
+ * Database: local .memory/browsercore.db file.
  * Schema: scripts/memory-schema.sql
  * Vector: all-MiniLM-L6-v2, 384d, stored as JSON text.
  *
  * Adapted from hospitality-ops/apps/api/src/lib/memory-db.ts
  */
 
-import { connect, type Connection } from "@tursodatabase/database";
+import { connect, type Database } from "@tursodatabase/database";
 import { readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,9 +19,9 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 // CONNECTION
 // ═══════════════════════════════════════════════════════════════════════════
 
-let _db: Connection | null = null;
+let _db: Database | null = null;
 
-export async function getMemoryDb(path = ".memory/browsercore.db"): Promise<Connection> {
+export async function getMemoryDb(path = ".memory/browsercore.db"): Promise<Database> {
     if (_db) { return _db; }
     _db = await connect(path);
     return _db;
@@ -38,7 +38,7 @@ export async function closeMemoryDb(): Promise<void> {
 // SCHEMA
 // ═══════════════════════════════════════════════════════════════════════════
 
-export async function initSchema(db: Connection): Promise<void> {
+export async function initSchema(db: Database): Promise<void> {
     const schemaPath = join(__dirname, "memory-schema.sql");
     const sql = readFileSync(schemaPath, "utf8");
     // Execute each statement separately
@@ -48,7 +48,7 @@ export async function initSchema(db: Connection): Promise<void> {
     }
 }
 
-export async function ensureSchema(db: Connection): Promise<void> {
+export async function ensureSchema(db: Database): Promise<void> {
     const result = (await db.prepare(
         "SELECT count(*) as c FROM sqlite_master WHERE type='table' AND name='facts'",
     ).get()) as { c: number };
@@ -127,7 +127,7 @@ export async function getEmbedder(): Promise<EmbedFn> {
 // ═══════════════════════════════════════════════════════════════════════════
 
 export async function createFact(
-    db: Connection,
+    db: Database,
     params: {
         id: string;
         scope: Scope;
@@ -175,7 +175,7 @@ export async function createFact(
  * are preserved so re-running a work update never resets confidence history.
  */
 export async function upsertFact(
-    db: Connection,
+    db: Database,
     params: Parameters<typeof createFact>[1],
 ): Promise<void> {
     const stability = params.stability ?? "stable";
@@ -221,13 +221,13 @@ export async function upsertFact(
     ).run(params.id, params.statement, params.detail ?? "");
 }
 
-export async function getFact(db: Connection, id: string): Promise<FactRow | null> {
+export async function getFact(db: Database, id: string): Promise<FactRow | null> {
     const result = await db.prepare("SELECT * FROM facts WHERE id = ?").get(id);
     return (result as FactRow) ?? null;
 }
 
 export async function listFacts(
-    db: Connection,
+    db: Database,
     options: { scope?: Scope; minWeight?: number; limit?: number } = {},
 ): Promise<FactRow[]> {
     const conditions: string[] = ["superseded_by IS NULL"];
@@ -259,7 +259,7 @@ export async function listFacts(
 // ═══════════════════════════════════════════════════════════════════════════
 
 export async function createTask(
-    db: Connection,
+    db: Database,
     params: { id: string; title: string; description?: string; repo?: string },
 ): Promise<void> {
     const now = Math.floor(Date.now() / 1000);
@@ -269,7 +269,7 @@ export async function createTask(
     `).run(params.id, params.title, params.description ?? null, params.repo ?? "", now, now);
 }
 
-export async function getActiveTasks(db: Connection): Promise<TaskRow[]> {
+export async function getActiveTasks(db: Database): Promise<TaskRow[]> {
     const rows = (await db.prepare(`
         SELECT t.id, t.title, t.description, t.repo, t.status,
                t.started_at, t.finished_at,
@@ -284,7 +284,7 @@ export async function getActiveTasks(db: Connection): Promise<TaskRow[]> {
 }
 
 export async function finishTask(
-    db: Connection,
+    db: Database,
     id: string,
     status: "done" | "failed" | "cancelled",
 ): Promise<void> {
@@ -296,7 +296,7 @@ export async function finishTask(
 // QUESTIONS
 // ═══════════════════════════════════════════════════════════════════════════
 
-export async function getOpenQuestions(db: Connection): Promise<QuestionRow[]> {
+export async function getOpenQuestions(db: Database): Promise<QuestionRow[]> {
     return (await db.prepare(`
         SELECT id, title, context, the_question, impact_if_wrong
         FROM questions
@@ -310,7 +310,7 @@ export async function getOpenQuestions(db: Connection): Promise<QuestionRow[]> {
 // ═══════════════════════════════════════════════════════════════════════════
 
 export async function getRecentEvidence(
-    db: Connection,
+    db: Database,
     sinceSeconds: number,
 ): Promise<{ id: string; fact_id: string; observation: string; observed_at: number; observed_by: string | null }[]> {
     const cutoff = Math.floor(Date.now() / 1000) - sinceSeconds;
@@ -339,7 +339,7 @@ export interface SearchResult {
 }
 
 export async function hybridSearch(
-    db: Connection,
+    db: Database,
     query: string,
     k = 7,
 ): Promise<SearchResult[]> {

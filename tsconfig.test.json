@@ -6,5 +6,13 @@
     // Dogfoods the shipped ./tsconfig.test.base.json — the exact artifact
     // consumers extend — instead of re-deriving the shape locally, so dev's
     // own gate fails if the exported base ever breaks.
-    "extends": "./tsconfig.test.base.json"
+    //
+    // scripts/** is included HERE, not in the shared base: the base is the
+    // artifact every consumer package extends, and a consumer's scripts/
+    // directory is its own business. This repo's gate scripts (validate-pr.ts
+    // and friends) are the control plane of the polyrepo — a type error in
+    // them must fail the gate like any other source (they previously escaped
+    // every tsconfig).
+    "extends": "./tsconfig.test.base.json",
+    "include": ["src/**/*.ts", "tests/**/*.ts", "scripts/**/*.ts"]
 }

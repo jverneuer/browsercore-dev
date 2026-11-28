@@ -35,9 +35,9 @@
  * Exit codes: 0 = safe to open PR, 1 = validation failed.
  */
 
-import { execFile, type ExecFileException, type ExecFileOptionsWithStringEncoding } from "node:child_process";
+import { execFile, type ExecException, type ExecFileOptionsWithStringEncoding } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { resolve as resolvePath } from "node:path";
 import { classifyChangedFiles, evaluateVersion, parseNpmViewVersion, classifyNpmViewFailure, type NpmViewResult, type PathClassification, type VersionDecision } from "./validate-pr-paths.js";
 
 const NPM_TIMEOUT_MS = 30_000;
@@ -74,7 +74,7 @@ type PackageResult = { readonly ok: true; readonly pkg: PackageJson } | { readon
 function readPackageJson(repoPath: string): PackageResult {
     let raw: string;
     try {
-        raw = readFileSync(resolve(repoPath, "package.json"), "utf8");
+        raw = readFileSync(resolvePath(repoPath, "package.json"), "utf8");
     } catch {
         return { ok: false, reason: `No readable package.json in ${repoPath}` };
     }
@@ -117,7 +117,7 @@ function isStringRecord(value: unknown): value is Record<string, string> {
 /** The part of one subprocess's outcome the gate decides on. */
 interface ExecOutcome {
     /** Null iff the process exited successfully. */
-    readonly error: ExecFileException | null;
+    readonly error: ExecException | null;
     readonly stdout: string;
     readonly stderr: string;
 }
@@ -152,7 +152,7 @@ async function npmView(name: string, range: string): Promise<NpmViewResult> {
     // for several) — report the resolved version, nothing else. Output with no
     // parsable version (e.g. a prerelease-only latest) verified nothing.
     const version = parseNpmViewVersion(stdout);
-    return version !== null ? { kind: "resolved", version } : { kind: "unverifiable" };
+    return version === null ? { kind: "unverifiable" } : { kind: "resolved", version };
 }
 
 interface GitResult {
@@ -377,11 +377,13 @@ async function runAllChecks(
     pkg: PackageJson,
     changedFiles: ChangedFilesOutcome,
 ): Promise<readonly CheckResult[]> {
-    const [version, deps, worktree, branchName, stray] = await Promise.all([
+    // Pure synchronous check — there is nothing to await, so it stays out of
+    // the npm/git fan-out.
+    const branchName = checkBranchName(branch);
+    const [version, deps, worktree, stray] = await Promise.all([
         checkVersionBump(pkg, changedFiles),
         checkDependencies(pkg),
         checkWorktreeClean(repoPath),
-        checkBranchName(branch),
         checkStrayBranches(repoPath, branch),
     ]);
     return [...version, ...deps, worktree, branchName, stray];
@@ -443,7 +445,7 @@ async function main(): Promise<void> {
         process.exit(1);
     }
 
-    const repoPath = resolve(parsed.repo);
+    const repoPath = resolvePath(parsed.repo);
     const pkgResult = readPackageJson(repoPath);
     if (!pkgResult.ok) {
         console.error(`❌ VALIDATION FAILED\n   ✗ ${pkgResult.reason}`);

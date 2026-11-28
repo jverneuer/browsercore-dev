@@ -1,4 +1,4 @@
-import { getMemoryDb, ensureSchema, createFact, type Scope } from "./memory-db.ts";
+import { getMemoryDb, ensureSchema, createFact, type Scope } from "./memory-db.js";
 
 async function main(): Promise<void> {
     const db = await getMemoryDb();
