@@ -12,7 +12,7 @@
  * (libSQL rejects `INSERT OR IGNORE`).
  */
 
-import { getMemoryDb, ensureSchema, upsertFact, createTask, type Scope } from "./memory-db.ts";
+import { getMemoryDb, ensureSchema, upsertFact, createTask, type Scope } from "./memory-db.js";
 
 const facts: Array<{
     id: string;
