@@ -8,7 +8,17 @@
  * open any PR until every check here passes.
  *
  * Checks:
- *   1. Version bumped above the version currently on npm
+ *   1. Version bumped above the version currently on npm — enforced unless the
+ *      branch is docs/tests/CI-only per the PR template: EVERY changed file
+ *      (vs the merge-base with origin/main) must be a Markdown doc or a
+ *      plain-text doc (any *.txt under docs/, the root llm.txt), an image
+ *      under docs/, test code (tests/, test/, any __tests__/ directory),
+ *      something under .github/, or exactly tsconfig.test.json /
+ *      vitest.config.ts. package.json, package-lock.json, any *.lock file,
+ *      src/, scripts/, bin/, fixtures and every other config or dotfile are
+ *      published code and always require the bump (see validate-pr-paths.ts,
+ *      the pure decision core this check delegates to). A docs/tests/CI-only
+ *      branch must also not LOWER the version.
  *   2. Every @browsercore/* dependency resolves on the npm registry
  *   3. Working tree is clean (no uncommitted changes)
  *   4. Branch name matches the conventional prefix pattern
@@ -24,43 +34,11 @@ import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
+import { classifyChangedFiles, evaluateVersion, type PathClassification, type VersionDecision } from "./validate-pr-paths.js";
 
 const execFileAsync = promisify(execFile);
 
 const NPM_TIMEOUT_MS = 30_000;
-
-// ═══════════════════════════════════════════════════════════════════════════
-// Branded primitives — make invalid version data unrepresentable (standard §13)
-// ═══════════════════════════════════════════════════════════════════════════
-
-/** A string validated to match the numeric X.Y.Z semver core. */
-type SemverVersion = string & { readonly __brand: "SemverVersion" };
-
-const SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)$/u;
-
-function semver(raw: string): SemverVersion | null {
-    return SEMVER_RE.test(raw) ? (raw as SemverVersion) : null;
-}
-
-function semverParts(v: SemverVersion): readonly [number, number, number] {
-    const parts = v.split(".").map(Number);
-    return [parts[0] ?? 0, parts[1] ?? 0, parts[2] ?? 0] as const;
-}
-
-/**
- * Negative => a < b, 0 => equal, positive => a > b.
- * Returns null if either side is not a clean numeric semver.
- */
-function compareSemver(a: string, b: string): number | null {
-    const sa = semver(a);
-    const sb = semver(b);
-    if (!sa || !sb) { return null; }
-    const [aMaj, aMin, aPat] = semverParts(sa);
-    const [bMaj, bMin, bPat] = semverParts(sb);
-    if (aMaj !== bMaj) { return aMaj - bMaj; }
-    if (aMin !== bMin) { return aMin - bMin; }
-    return aPat - bPat;
-}
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Result model — discriminated union, one status per check (standard §6)
@@ -171,27 +149,79 @@ async function runGit(repoPath: string, args: readonly string[]): Promise<GitRes
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// Check 1 — version bumped above npm
+// Changed-file boundary — the git output the version exemption is decided on
 // ═══════════════════════════════════════════════════════════════════════════
 
-async function checkVersionBump(pkg: PackageJson): Promise<CheckResult> {
-    const published = await npmView(pkg.name, "latest");
-    // Package never published — nothing to bump above, local version is fine.
-    if (!published.ok || published.version === null) {
-        return pass("version", `${pkg.name} is not yet on npm; version ${pkg.version} is publishable`);
-    }
+/**
+ * What the diff against origin/main lets us decide about the version check:
+ * - "undetermined": no merge-base — the exemption cannot be proven, so the
+ *   check falls back to the strict always-bump rule (with a warning).
+ * - "empty": the branch has no changes relative to origin/main — a hard fail.
+ * - "classified": the changed files classified by validate-pr-paths.ts.
+ */
+type ChangedFilesOutcome =
+    | { readonly kind: "undetermined" }
+    | { readonly kind: "empty" }
+    | { readonly kind: "classified"; readonly classification: PathClassification };
 
-    const ordering = compareSemver(pkg.version, published.version);
-    if (ordering === null) {
-        return warn("version", `Cannot compare local ${pkg.version} with npm ${published.version} (non-semver); verify manually`);
+/** merge-base prints a full object name (SHA-1 = 40, SHA-256 = 64 hex chars). */
+const COMMIT_HASH_RE = /^[0-9a-f]{40,64}$/iu;
+
+async function changedFilesRelativeToOriginMain(repoPath: string): Promise<readonly string[] | null> {
+    // Best-effort refresh: an offline or shallow clone must still gate, and a
+    // stale origin/main only risks a stale exemption baseline.
+    await runGit(repoPath, ["fetch", "origin", "main", "--quiet"]);
+    const base = await runGit(repoPath, ["merge-base", "origin/main", "HEAD"]);
+    const mergeBase = base.ok ? base.stdout.trim() : "";
+    // The hash is fed back as a git argument — validate it before use (§12).
+    if (!COMMIT_HASH_RE.test(mergeBase)) { return null; }
+    const diff = await runGit(repoPath, ["diff", "--name-only", mergeBase, "HEAD"]);
+    if (!diff.ok) { return null; }
+    return diff.stdout.split("\n").map((line) => line.trim()).filter((line) => line !== "");
+}
+
+function classifyChangedFilesOutcome(files: readonly string[] | null): ChangedFilesOutcome {
+    if (files === null) { return { kind: "undetermined" }; }
+    if (files.length === 0) { return { kind: "empty" }; }
+    return { kind: "classified", classification: classifyChangedFiles(files) };
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Check 1 — version bumped above npm, unless the branch is docs/tests/CI-only
+// ═══════════════════════════════════════════════════════════════════════════
+
+/** The pure decision carries no check kind — tag it for the report here. */
+const asVersionResult = (decision: VersionDecision): CheckResult => ({ kind: "version", ...decision });
+
+async function checkVersionBump(pkg: PackageJson, changedFiles: ChangedFilesOutcome): Promise<readonly CheckResult[]> {
+    const published = await npmView(pkg.name, "latest");
+    const npmVersion = published.ok ? published.version : null;
+
+    switch (changedFiles.kind) {
+        case "empty":
+            return [fail("version", "Branch has no file changes relative to origin/main")];
+        case "undetermined":
+            // Without the changed-file list the exemption cannot be proven, so
+            // keep the strict always-bump rule and say why the warning exists.
+            return [
+                warn("version", "Could not determine the changed files relative to origin/main; requiring the version bump"),
+                asVersionResult(evaluateVersion({
+                    pkgName: pkg.name,
+                    localVersion: pkg.version,
+                    npmVersion,
+                    classification: { kind: "published-code", offending: [] },
+                })),
+            ];
+        case "classified":
+            return [
+                asVersionResult(evaluateVersion({
+                    pkgName: pkg.name,
+                    localVersion: pkg.version,
+                    npmVersion,
+                    classification: changedFiles.classification,
+                })),
+            ];
     }
-    if (ordering <= 0) {
-        return fail(
-            "version",
-            `Version ${pkg.version} is not bumped above npm version ${published.version}. Bump with: npm version patch --no-git-tag-version`,
-        );
-    }
-    return pass("version", `${pkg.name}@${pkg.version} is bumped above npm ${published.version}`);
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -308,15 +338,20 @@ async function checkStrayBranches(repoPath: string, currentBranch: string): Prom
 // Orchestration — run all checks in parallel (npm calls are the slow path)
 // ═══════════════════════════════════════════════════════════════════════════
 
-async function runAllChecks(repoPath: string, branch: string, pkg: PackageJson): Promise<readonly CheckResult[]> {
+async function runAllChecks(
+    repoPath: string,
+    branch: string,
+    pkg: PackageJson,
+    changedFiles: ChangedFilesOutcome,
+): Promise<readonly CheckResult[]> {
     const [version, deps, worktree, branchName, stray] = await Promise.all([
-        checkVersionBump(pkg),
+        checkVersionBump(pkg, changedFiles),
         checkDependencies(pkg),
         checkWorktreeClean(repoPath),
         checkBranchName(branch),
         checkStrayBranches(repoPath, branch),
     ]);
-    return [version, ...deps, worktree, branchName, stray];
+    return [...version, ...deps, worktree, branchName, stray];
 }
 
 function report(results: readonly CheckResult[]): number {
@@ -325,6 +360,13 @@ function report(results: readonly CheckResult[]): number {
 
     if (failures.length === 0) {
         console.log("✅ ALL CHECKS PASSED — safe to open PR");
+        // Audit trail: show WHY each check passed, so a docs/tests/CI-only
+        // version exemption (or a plain bump) is visible in the gate output.
+        for (const r of results) {
+            if (r.status === "pass") {
+                console.log(`   ✓ [${r.kind}] ${r.message}`);
+            }
+        }
         for (const w of warnings) {
             console.log(`   ⚠  [${w.kind}] ${w.message}`);
         }
@@ -375,7 +417,11 @@ async function main(): Promise<void> {
         process.exit(1);
     }
 
-    const results = await runAllChecks(repoPath, parsed.branch, pkgResult.pkg);
+    // The version check needs the branch's changed files, so the diff is taken
+    // before the checks fan out (git is fast; the npm calls stay parallel).
+    const changedFiles = classifyChangedFilesOutcome(await changedFilesRelativeToOriginMain(repoPath));
+
+    const results = await runAllChecks(repoPath, parsed.branch, pkgResult.pkg, changedFiles);
     process.exit(report(results));
 }
 

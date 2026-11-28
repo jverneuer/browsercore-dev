@@ -1,0 +1,270 @@
+import { describe, it, expect } from "vitest";
+import {
+    classifyChangedFiles,
+    evaluateVersion,
+    type PathClassification,
+    type VersionEvaluationInput,
+} from "../scripts/validate-pr-paths.js";
+
+/**
+ * The docs/tests/CI-only allowlist is the security boundary of the PR gate's
+ * version check: every positive must be proven exempt, every non-listed path
+ * must offend. Each test below doubles as the killer for exactly one allowlist
+ * or exclusion rule, so mutation-testing the module breaks a named test.
+ */
+describe("classifyChangedFiles — allowlist positives", () => {
+    it("exempts a Markdown document at the root", () => {
+        expect(classifyChangedFiles(["README.md"])).toEqual({ kind: "docs-tests-ci-only" });
+    });
+
+    it("exempts a Markdown document at any depth", () => {
+        expect(classifyChangedFiles(["docs/guide/intro.md"])).toEqual({ kind: "docs-tests-ci-only" });
+    });
+
+    it("exempts a plain-text doc under docs/", () => {
+        expect(classifyChangedFiles(["docs/api/reference.txt"])).toEqual({ kind: "docs-tests-ci-only" });
+    });
+
+    it("exempts the root llm.txt", () => {
+        expect(classifyChangedFiles(["llm.txt"])).toEqual({ kind: "docs-tests-ci-only" });
+    });
+
+    it("exempts each docs/ image extension", () => {
+        const images = [
+            "docs/architecture.png",
+            "docs/img/logo.svg",
+            "docs/screenshots/shot.jpg",
+            "docs/screenshots/shot.jpeg",
+            "docs/screenshots/shot.gif",
+            "docs/screenshots/shot.webp",
+        ];
+        for (const image of images) {
+            expect(classifyChangedFiles([image])).toEqual({ kind: "docs-tests-ci-only" });
+        }
+    });
+
+    it("exempts files under the root tests/ directory", () => {
+        expect(classifyChangedFiles(["tests/validate-pr-paths.test.ts"])).toEqual({ kind: "docs-tests-ci-only" });
+    });
+
+    it("exempts files under the root test/ directory", () => {
+        expect(classifyChangedFiles(["test/smoke.ts"])).toEqual({ kind: "docs-tests-ci-only" });
+    });
+
+    it("exempts a __tests__/ directory at any depth", () => {
+        expect(classifyChangedFiles(["src/parser/__tests__/parse.ts"])).toEqual({ kind: "docs-tests-ci-only" });
+    });
+
+    it("exempts anything under .github/", () => {
+        expect(classifyChangedFiles([".github/workflows/ci.yml", ".github/CODEOWNERS"])).toEqual({
+            kind: "docs-tests-ci-only",
+        });
+    });
+
+    it("exempts exactly tsconfig.test.json", () => {
+        expect(classifyChangedFiles(["tsconfig.test.json"])).toEqual({ kind: "docs-tests-ci-only" });
+    });
+
+    it("exempts exactly vitest.config.ts", () => {
+        expect(classifyChangedFiles(["vitest.config.ts"])).toEqual({ kind: "docs-tests-ci-only" });
+    });
+
+    it("exempts a branch whose every file is on the allowlist", () => {
+        expect(
+            classifyChangedFiles(["README.md", "docs/api/reference.txt", "tests/foo.test.ts", ".github/workflows/ci.yml"]),
+        ).toEqual({ kind: "docs-tests-ci-only" });
+    });
+});
+
+describe("classifyChangedFiles — exclusions (published code)", () => {
+    const offending = (files: readonly string[]): PathClassification => ({
+        kind: "published-code",
+        offending: [...files],
+    });
+
+    it("never exempts package.json", () => {
+        expect(classifyChangedFiles(["package.json"])).toEqual(offending(["package.json"]));
+    });
+
+    it("never exempts package-lock.json", () => {
+        expect(classifyChangedFiles(["package-lock.json"])).toEqual(offending(["package-lock.json"]));
+    });
+
+    it("never exempts any *.lock file", () => {
+        expect(classifyChangedFiles(["yarn.lock"])).toEqual(offending(["yarn.lock"]));
+    });
+
+    it("never exempts a *.lock file outside the root either", () => {
+        expect(classifyChangedFiles(["tests/yarn.lock"])).toEqual(offending(["tests/yarn.lock"]));
+    });
+
+    it("never exempts a manifest outside the root either", () => {
+        expect(classifyChangedFiles(["tests/package.json"])).toEqual(offending(["tests/package.json"]));
+    });
+
+    it.each([
+        ["src/x.ts"],
+        ["scripts/x.ts"],
+        ["bin/x.mjs"],
+        ["oxlint.config.ts"],
+        ["tsconfig.json"],
+        ["tsconfig.build.json"],
+        [".gitignore"],
+        ["fixtures/x.pem"],
+        ["not-tests/x.ts"],
+        ["src/tests-helper.ts"],
+        ["docs/x.ts"],
+        // The allowlist is closed: images and plain text are exempt only under
+        // docs/, the test configs only at the root, CI only at the root .github/.
+        ["src/logo.png"],
+        ["src/notes.txt"],
+        ["config/tsconfig.test.json"],
+        ["config/vitest.config.ts"],
+        ["docs/.github/workflows/ci.yml"],
+    ])("treats %s as published code", (file) => {
+        expect(classifyChangedFiles([file])).toEqual(offending([file]));
+    });
+});
+
+describe("classifyChangedFiles — aggregate behavior", () => {
+    it("classifies a mixed list as published-code with exactly the offending paths", () => {
+        expect(
+            classifyChangedFiles(["README.md", "src/x.ts", "tests/foo.test.ts", "scripts/x.ts"]),
+        ).toEqual({ kind: "published-code", offending: ["scripts/x.ts", "src/x.ts"] });
+    });
+
+    it("de-duplicates offending paths", () => {
+        expect(classifyChangedFiles(["src/a.ts", "src/a.ts", "README.md"])).toEqual(
+            offendingOf(["src/a.ts"]),
+        );
+    });
+
+    it("sorts offending paths", () => {
+        expect(classifyChangedFiles(["zeta.ts", "alpha.ts", "tests/x.ts", "mid.ts"])).toEqual({
+            kind: "published-code",
+            offending: ["alpha.ts", "mid.ts", "zeta.ts"],
+        });
+    });
+
+    it("classifies an empty list as published-code with no offenders", () => {
+        expect(classifyChangedFiles([])).toEqual({ kind: "published-code", offending: [] });
+    });
+});
+
+const offendingOf = (offending: readonly string[]): PathClassification => ({
+    kind: "published-code",
+    offending: [...offending].sort(),
+});
+
+describe("evaluateVersion", () => {
+    const docsOnly: PathClassification = { kind: "docs-tests-ci-only" };
+    const publishedWith = (offending: readonly string[]): PathClassification => ({
+        kind: "published-code",
+        offending,
+    });
+
+    const cases: readonly {
+        readonly name: string;
+        readonly input: VersionEvaluationInput;
+        readonly status: "pass" | "warn" | "fail";
+        readonly message: string;
+    }[] = [
+        {
+            name: "never-published package passes regardless of classification",
+            input: { pkgName: "@browsercore/dev", localVersion: "0.1.0", npmVersion: null, classification: docsOnly },
+            status: "pass",
+            message: "@browsercore/dev is not yet on npm; version 0.1.0 is publishable",
+        },
+        {
+            name: "published-code change bumped above npm passes",
+            input: { pkgName: "@browsercore/dev", localVersion: "0.2.4", npmVersion: "0.2.3", classification: publishedWith(["src/x.ts"]) },
+            status: "pass",
+            message: "@browsercore/dev@0.2.4 is bumped above npm 0.2.3",
+        },
+        {
+            name: "published-code change not bumped fails with the bump instruction",
+            input: { pkgName: "@browsercore/dev", localVersion: "0.2.3", npmVersion: "0.2.3", classification: publishedWith([]) },
+            status: "fail",
+            message:
+                "Version 0.2.3 is not bumped above npm version 0.2.3. Bump with: npm version patch --no-git-tag-version",
+        },
+        {
+            name: "published-code change lowered below npm fails with the bump instruction",
+            input: { pkgName: "@browsercore/dev", localVersion: "0.2.2", npmVersion: "0.2.3", classification: publishedWith([]) },
+            status: "fail",
+            message:
+                "Version 0.2.2 is not bumped above npm version 0.2.3. Bump with: npm version patch --no-git-tag-version",
+        },
+        {
+            name: "published-code refusal names the offending paths that void the exemption",
+            input: {
+                pkgName: "@browsercore/dev",
+                localVersion: "0.2.3",
+                npmVersion: "0.2.3",
+                classification: publishedWith(["package.json", "scripts/x.ts"]),
+            },
+            status: "fail",
+            message:
+                "Version 0.2.3 is not bumped above npm version 0.2.3. Bump with: npm version patch --no-git-tag-version"
+                + " The docs/tests/CI-only exemption does not apply because of: package.json, scripts/x.ts",
+        },
+        {
+            name: "published-code refusal lists at most ten offenders then summarizes",
+            input: {
+                pkgName: "@browsercore/dev",
+                localVersion: "0.2.3",
+                npmVersion: "0.2.3",
+                classification: publishedWith([
+                    "a01.ts", "a02.ts", "a03.ts", "a04.ts", "a05.ts",
+                    "a06.ts", "a07.ts", "a08.ts", "a09.ts", "a10.ts",
+                    "a11.ts", "a12.ts",
+                ]),
+            },
+            status: "fail",
+            message:
+                "Version 0.2.3 is not bumped above npm version 0.2.3. Bump with: npm version patch --no-git-tag-version"
+                + " The docs/tests/CI-only exemption does not apply because of:"
+                + " a01.ts, a02.ts, a03.ts, a04.ts, a05.ts, a06.ts, a07.ts, a08.ts, a09.ts, a10.ts (+2 more)",
+        },
+        {
+            name: "docs-only change lowering the version fails",
+            input: { pkgName: "@browsercore/dev", localVersion: "0.2.2", npmVersion: "0.2.3", classification: docsOnly },
+            status: "fail",
+            message: "@browsercore/dev: a docs/tests/CI-only change must not lower the version; npm is at 0.2.3",
+        },
+        {
+            name: "docs-only change at the same version passes without a bump",
+            input: { pkgName: "@browsercore/dev", localVersion: "0.2.3", npmVersion: "0.2.3", classification: docsOnly },
+            status: "pass",
+            message:
+                "@browsercore/dev: docs/tests/CI-only change — no version bump required (PR-template rule);"
+                + " npm stays at 0.2.3 and CI skips the publish",
+        },
+        {
+            name: "docs-only change that still bumps warns about a no-op release",
+            input: { pkgName: "@browsercore/dev", localVersion: "0.2.4", npmVersion: "0.2.3", classification: docsOnly },
+            status: "warn",
+            message:
+                "Version is bumped to 0.2.4 although no published code changed;"
+                + " merging will publish a release whose content is identical to 0.2.3",
+        },
+        {
+            name: "non-semver local version warns even when the branch is docs-only",
+            input: { pkgName: "@browsercore/dev", localVersion: "0.2.3-beta.1", npmVersion: "0.2.3", classification: docsOnly },
+            status: "warn",
+            message: "Cannot compare local 0.2.3-beta.1 with npm 0.2.3 (non-semver); verify manually",
+        },
+        {
+            name: "non-semver npm version warns on a published-code change too",
+            input: { pkgName: "@browsercore/dev", localVersion: "0.2.4", npmVersion: "next", classification: publishedWith(["src/x.ts"]) },
+            status: "warn",
+            message: "Cannot compare local 0.2.4 with npm next (non-semver); verify manually",
+        },
+    ];
+
+    it.each(cases)("$name", ({ input, status, message }) => {
+        const decision = evaluateVersion(input);
+        expect(decision.status).toBe(status);
+        expect(decision.message).toBe(message);
+    });
+});

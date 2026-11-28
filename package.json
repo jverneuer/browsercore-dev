@@ -1,6 +1,6 @@
 {
     "name": "@browsercore/dev",
-    "version": "0.2.3",
+    "version": "0.2.4",
     "description": "Shared build, lint, test, and coverage tooling for the @browsercore/* packages.",
     "license": "MIT",
     "repository": {
