@@ -13,9 +13,8 @@
 import {
     getMemoryDb, ensureSchema, hybridSearch, getFact, listFacts,
     getOpenQuestions, type Scope,
-} from "./memory-db.ts";
+} from "./memory-db.js";
 
-const RRF_K = 60;
 
 // ═══════════════════════════════════════════════════════════════════════════
 // SEARCH COMMAND

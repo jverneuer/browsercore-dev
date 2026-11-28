@@ -34,7 +34,7 @@ npx tsx scripts/validate-pr.ts --repo <repo-path> --branch <branch-name>
 ```
 
 This checks, all in parallel:
-1. **Version bump** — local `package.json` version is strictly higher than the version on npm
+1. **Version bump** — local `package.json` version is strictly higher than the version on npm. The check is skipped only for docs/tests/CI-only changes, as defined by `scripts/validate-pr.ts`: markdown/docs text and images, `tests/`, `examples/`, `.github/`, `tsconfig.test.json`, `vitest.config.ts` — nothing else; `package.json`, `scripts/`, `bin/` and every other config still require the bump
 2. **Dependency existence** — every `@browsercore/*` dep resolves on the npm registry (no `file:`/`link:`/`workspace:` local refs)
 3. **Clean working tree** — `git status --porcelain` is empty
 4. **Branch naming** — matches `^(feat|fix|refactor|docs|test|ci|chore|perf)/[a-z0-9-]+$`

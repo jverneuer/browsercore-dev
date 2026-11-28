@@ -10,7 +10,7 @@
  */
 
 import { execSync, spawnSync } from "node:child_process";
-import { existsSync, readFileSync, readdirSync, symlinkSync, unlinkSync, lstatSync, mkdirSync } from "node:fs";
+import { existsSync, readFileSync, symlinkSync, unlinkSync, lstatSync, mkdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
