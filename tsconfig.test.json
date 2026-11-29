@@ -13,6 +13,15 @@
     // and friends) are the control plane of the polyrepo — a type error in
     // them must fail the gate like any other source (they previously escaped
     // every tsconfig).
+    //
+    // rootDir, include, and exclude are declared HERE, not in the shared
+    // base: relative paths in a tsconfig resolve against the file that
+    // declares them, so base-declared paths would point consumers at the
+    // installed @browsercore/dev package instead of their own repo.
     "extends": "./tsconfig.test.base.json",
-    "include": ["src/**/*.ts", "tests/**/*.ts", "scripts/**/*.ts"]
+    "compilerOptions": {
+        "rootDir": "."
+    },
+    "include": ["src/**/*.ts", "tests/**/*.ts", "scripts/**/*.ts"],
+    "exclude": ["node_modules", "dist"]
 }
