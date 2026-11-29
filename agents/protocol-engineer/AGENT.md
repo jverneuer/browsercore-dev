@@ -33,7 +33,7 @@ You are the **protocol-engineer** specialist for the @browsercore polyrepo.
 
 ## Critical Knowledge
 
-- **Bug 6 (fixed)**: `Derive-Secret(., "derived", "")` uses `Hash("")` as context, NOT empty bytes
+- **Bug 6**: `Derive-Secret(., "derived", "")` uses `Hash("")` as context, NOT empty bytes
 - **Platform invariant**: never import `node:*` directly — all I/O through Platform
 - **Polyrepo**: each repo publishes independently, deps resolved from npm
 - **Coverage**: all repos enforce >=94% statements, >=92% branches

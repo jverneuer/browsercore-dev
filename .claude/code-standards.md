@@ -187,17 +187,33 @@ error codes are wrapped at the provider boundary into typed errors and never lea
 
 ---
 
-## 22. Canonical contracts — the platform-v2 invariants (2026-11-17)
+## 22. Canonical contracts — the platform-v2 invariants
 
-The replaceability audit's remediation program made these binding:
+These invariants are binding:
 
-- **ONE definition per cross-package concept, in `@browsercore/contracts`**: Transport, CryptoProvider, CompressionProvider, Clock (Time), ProxyConfig, ProfileId, TlsHandshakeEngine. Implementing packages RE-EXPORT the canonical type (see transport 0.2.9, crypto 0.2.6, proxy 0.1.4, profiles 0.2.6) — never re-declare. If a shape doesn't fit, change the CONTRACT, not the call site.
+- **ONE definition per cross-package concept, in `@browsercore/contracts`**: Transport, CryptoProvider, CompressionProvider, Clock (Time), ProxyConfig, ProfileId, TlsHandshakeEngine. Implementing packages RE-EXPORT the canonical type (see transport, crypto, proxy, profiles) — never re-declare. If a shape doesn't fit, change the CONTRACT, not the call site.
 - **`as unknown as` between @browsercore types is banned.** If two of our types don't line up, one of them is wrong.
-- **Protocol packages never import sibling engines.** The pattern is injection: options accept an interface (contracts' TlsHandshakeEngine is the reference — quic 0.2.7 consumes it, tls implements it, browsersmith wires it). http3's fake-quic structural contract + e2e fake is the sanctioned proof pattern for any replacement implementation.
+- **Protocol packages never import sibling engines.** The pattern is injection: options accept an interface (contracts' TlsHandshakeEngine is the reference — quic consumes it, tls implements it, browsersmith wires it). http3's fake-quic structural contract + e2e fake is the sanctioned pattern for any replacement implementation.
 - **Time flows through an injected Clock** (`options.clock ?? platform.time ?? systemClock`). No bare `setTimeout`/`Date.now()` in protocol-package src (the systemClock default body is the only sanctioned global draw). Deadlines use `monotonic()`, never wall-clock deltas. Timer handles are the opaque `TimerHandle`.
 - **Platform bundles are optional; capability absence is typed.** Consumers resolve what they use and throw typed errors naming the missing capability. `Network.udp` is a factory (`UdpSocketFactory`) — per-connection sockets, never import-time bindings.
 - **Crypto/Compression are synchronous BY DESIGN** (docs/design-decisions.md in contracts). Do not claim WebCrypto/CompressionStream as backends — they cannot implement the interfaces.
 - **Composition roots construct eagerly nowhere**: lazy getters for exported singletons (browsersmith's `platform`), `./core`-style runtime-free entry points for edge consumers.
+
+---
+
+## 23. Documentation describes the present
+
+READMEs, `docs/`, examples and every other documentation file describe the package as it is. The reader needs to know what it does and where it stops — nothing else.
+
+- **Yes — what it does.** Behaviour, options, defaults, errors and limits, in the present tense: "The ClientHello matches Chrome 140's extension order."
+- **Yes — gaps.** A missing capability is a present fact and is stated plainly and briefly: "TLS 1.2 is not supported: a server that negotiates TLS 1.2 is rejected with a typed error."
+- **No — history.** No "never did", "used to", "no longer", "was fixed in", "as of 0.2.8", "previously", "introduced in", "has been". What a version changed belongs in the release notes.
+- **No — plans.** No "will be", "planned", "roadmap", "future", "TODO", "not yet implemented". Work that is not done is tracked in a GitHub issue. A document may point at that issue next to the gap ("tracked in #123"); it does not describe the plan.
+- **No — commentary.** No remark on how a gap compares with Chrome, how it was found, how it was verified, or which review, agent or process produced the text.
+
+Rewrite rather than delete: a sentence that mixes history with a gap keeps the gap and loses the history. A sentence that announces a plan becomes, at most, a gap with an issue reference — and the issue is filed if it does not exist.
+
+Code comments follow the same line: they say why the code is as it is, never how it used to be or what it will become.
 
 ---
 
