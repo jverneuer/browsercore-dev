@@ -47,13 +47,13 @@ Layer 5:          browsersmith (entry point)
 
 Work flows bottom-up: fix contracts → bump transport → bump tls/fetch → bump browsersmith.
 
-**Canonical-type rule (2026-11-17):** all cross-package types live in @browsercore/contracts and are re-exported by implementing packages — never re-declared, never bridged with `as unknown as`. Protocol engines are injected via contracts interfaces (TlsHandshakeEngine is the reference). Time flows through the injected Clock. See .claude/code-standards.md §22.
+**Canonical-type rule:** all cross-package types live in @browsercore/contracts and are re-exported by implementing packages — never re-declared, never bridged with `as unknown as`. Protocol engines are injected via contracts interfaces (TlsHandshakeEngine is the reference). Time flows through the injected Clock. See .claude/code-standards.md §22.
 
 ## Memory System
 
 Location: `memory/` directory + SQLite DB at `.memory/browsercore.db`
 
-**The `.memory/` directory is tracked by git.** It was previously gitignored, which caused permanent data loss when repos were re-cloned. If `.memory/` appears in `.gitignore` again, remove it immediately — the DB is the cross-session knowledge base and must be committed.
+**The `.memory/` directory is tracked by git.** Gitignoring it causes permanent data loss when a repo is re-cloned. If `.memory/` appears in `.gitignore`, remove it immediately — the DB is the cross-session knowledge base and must be committed.
 
 **Search:**
 ```bash
@@ -150,7 +150,7 @@ Agent definitions: `agents/{type}/AGENT.md`. Every agent **must** read `.claude/
 
 ### Agent Safety Rules
 
-- **NEVER delete a repo directory** — no `rm -rf`, `rm -r`, or equivalent on `../browsercore-*` or `../browsersmith`. A rogue E2E agent deleted 10 repos on 2026-08-09, causing permanent memory DB loss. If a repo needs a clean checkout, `git clean -fdx` inside the repo — never remove the repo itself.
+- **NEVER delete a repo directory** — no `rm -rf`, `rm -r`, or equivalent on `../browsercore-*` or `../browsersmith`. Deleting a repo directory destroys its memory DB permanently. If a repo needs a clean checkout, `git clean -fdx` inside the repo — never remove the repo itself.
 - **NEVER gitignore `.memory/`** — the SQLite DB at `.memory/browsercore.db` is the cross-session knowledge base. It must be tracked by git.
 - **NEVER use `npm link` across repos** — it creates fragile symlinks that break on relocation. Use `file:` references in `package.json` for local development.
 
@@ -198,6 +198,7 @@ A task is complete only when **all** of the following are true:
 - No `npm install # pulls in @browsercore/dev (file:../dev locally)`
 - No workspace-specific paths, `npm link` instructions, or "how to set up this monorepo" notes
 - READMEs describe **what the package is and how to use it**, not how to develop the polyrepo
+- Documentation describes the present — what the package does and its gaps; never history, plans or commentary (code-standards, "Documentation describes the present").
 
 Inline comments must always reflect the **current** architecture:
 - Reference injected `EventProvider`, not `EventEmitter`
