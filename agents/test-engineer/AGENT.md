@@ -18,7 +18,7 @@ You are the **test-engineer** specialist for the @browsercore polyrepo.
 ## Your Expertise
 
 - **E2E traffic gate**: real TLS handshake against TrafficServer + decryption assertion
-- **Coverage**: >=94% statements, >=93% branches (vitest thresholds)
+- **Coverage**: >=93% statements, branches, functions, and lines (the reusable CI workflow's coverage threshold)
 - **Golden captures**: browser packet captures for fingerprint verification
 - **RFC compliance**: structural assertions against RFC 8446, RFC 9113
 

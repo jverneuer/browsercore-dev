@@ -15,7 +15,7 @@ You are the **session-startup** agent for the @browsercore polyrepo.
 
 ## Your Role
 
-You are the **first agent to run in every session**. Your job is to bridge sessions:
+The coordinator runs `npx tsx scripts/memory-session.ts brief` as the first action of every session and of every continuation, or dispatches session-startup to do it. When dispatched, your job is to bridge sessions:
 
 1. **Check for leftovers** — run `npx tsx scripts/memory-session.ts brief`
 2. **Offer to resume** — if active tasks exist, present them and offer to continue

@@ -38,14 +38,16 @@ npx tsx scripts/resolve-graph.ts
 
 ```
 Layer 0 (leaves): contracts, compression, crypto, cookies, profiles, dev
-Layer 1:          transport
+Layer 1:          transport, proxy, platform-workers
 Layer 2:          tls, http1, http2
 Layer 3:          fetch, quic
 Layer 4:          testing, http3, devtools
-Layer 5:          browsersmith (entry point)
+Layer 5:          browsersmith, crawlee (entry point)
 ```
 
 Work flows bottom-up: fix contracts → bump transport → bump tls/fetch → bump browsersmith.
+
+**HTTP/3 and QUIC scope:** no new HTTP/3/QUIC work and no HTTP/3 probes. Findings in the quic and http3 repos become tickets (quic #72 is the tracking issue); the existing packages, dependencies and exports stay as they are and receive only dependency hygiene (e.g. quic #73).
 
 **Canonical-type rule:** all cross-package types live in @browsercore/contracts and are re-exported by implementing packages — never re-declared, never bridged with `as unknown as`. Protocol engines are injected via contracts interfaces (TlsHandshakeEngine is the reference). Time flows through the injected Clock. See .claude/code-standards.md §22.
 
@@ -54,6 +56,8 @@ Work flows bottom-up: fix contracts → bump transport → bump tls/fetch → bu
 Location: `memory/` directory + SQLite DB at `.memory/browsercore.db`
 
 **The `.memory/` directory is tracked by git.** Gitignoring it causes permanent data loss when a repo is re-cloned. If `.memory/` appears in `.gitignore`, remove it immediately — the DB is the cross-session knowledge base and must be committed.
+
+**Memory-only commits are the one sanctioned class of direct commits to `main` in this repo** — commits that touch only `.memory/` and `memory/` land directly on `main`. Everything else goes through a PR and the gate.
 
 **Search:**
 ```bash
@@ -101,7 +105,7 @@ Agent definitions: `agents/{type}/AGENT.md`. Every agent **must** read `.claude/
 - **One agent per repo per phase** — don't send two agents into the same repo at the same time; they'll conflict on branches and files. Sequence them or merge their scope into one agent.
 - **Respect agent lifetime** — verify an agent is truly unresponsive (not just slow on mechanical changes) before killing it.
 - **PR gatekeeper is mandatory** — NO agent may run `gh pr create` directly. All PR creation goes through the pr-gatekeeper agent, which runs `scripts/validate-pr.ts` first. If validation fails, the PR is not opened. Period.
-- **The gatekeeper does NOT fix code** — it is a pure validation gate. If typecheck, lint, or tests fail, it rejects and reports the exact failure. Fixing is owned by the requesting agent or a dedicated fix agent.
+- **The gatekeeper does NOT fix code** — it validates, opens, and merges PRs. If typecheck, lint, or tests fail, it rejects and reports the exact failure. Fixing is owned by the requesting agent or a dedicated fix agent.
 - **Always run validate-pr before requesting a PR** — run `npx tsx scripts/validate-pr.ts --repo <path> --branch <branch>` locally before dispatching the gatekeeper. Fix any failures yourself first.
 
 | Agent | Type | Expertise |
@@ -114,7 +118,7 @@ Agent definitions: `agents/{type}/AGENT.md`. Every agent **must** read `.claude/
 | fingerprint-engineer | specialist | Profiles, JA3/JA4, ClientHello |
 | test-engineer | specialist | E2E gates, coverage, golden captures |
 | integration-engineer | specialist | Browsersmith wiring, crawl API |
-| pr-gatekeeper | gatekeeper | The ONLY agent that opens PRs; runs validate-pr first |
+| pr-gatekeeper | gatekeeper | The ONLY agent that opens and merges PRs; runs validate-pr first |
 | release-manager | coordinator | Coordinated version bumps, publish verification, DAG-ordered releases |
 
 ### Task-to-Agent Routing (MANDATORY)
@@ -123,7 +127,7 @@ Agent definitions: `agents/{type}/AGENT.md`. Every agent **must** read `.claude/
 
 | If the task involves... | Use this agent | Why |
 |------------------------|----------------|-----|
-| **quic**, **http3**, **http2**, **tls** repo fixes or tests | `protocol-engineer` | Owns TLS, HTTP/2, HTTP/3, QUIC byte-level work |
+| **quic**, **http3**, **http2**, **tls** repo fixes or tests | `protocol-engineer` | Owns TLS, HTTP/2, HTTP/3, QUIC byte-level work; quic/http3 receive only dependency hygiene — findings become tickets (see HTTP/3 and QUIC scope above) |
 | **crypto**, **compression**, **transport**, **contracts** repo fixes | `platform-engineer` | Owns Platform adapters, crypto, compression, transport |
 | **fetch**, **cookies**, **http1** repo fixes | `fetch-engineer` | Owns Fetch client, dispatch, connection pool, cookies |
 | **profiles** repo fixes, JA3/JA4 work | `fingerprint-engineer` | Owns profiles, fingerprint engineering |
@@ -152,7 +156,7 @@ Agent definitions: `agents/{type}/AGENT.md`. Every agent **must** read `.claude/
 
 - **NEVER delete a repo directory** — no `rm -rf`, `rm -r`, or equivalent on `../browsercore-*` or `../browsersmith`. Deleting a repo directory destroys its memory DB permanently. If a repo needs a clean checkout, `git clean -fdx` inside the repo — never remove the repo itself.
 - **NEVER gitignore `.memory/`** — the SQLite DB at `.memory/browsercore.db` is the cross-session knowledge base. It must be tracked by git.
-- **NEVER use `npm link` across repos** — it creates fragile symlinks that break on relocation. Use `file:` references in `package.json` for local development.
+- **NEVER use `npm link` across repos** — it creates fragile symlinks that break on relocation, and the gate (`scripts/validate-pr.ts`) rejects every committed `file:` / `link:` / `workspace:` reference on an `@browsercore/*` dependency. Local development uses `file:` references only in throwaway copies that are never committed; `file:` / `link:` / `workspace:` references are never committed.
 
 ## Cross-Repo Workflow
 
@@ -167,7 +171,7 @@ When a fix touches a lower-layer package, all downstream packages must bump thei
 - **Never skip a version** — each bump increments by exactly one. Going from `0.2.1` to `0.2.3` (skipping `0.2.2`) is forbidden. Every intermediate version must exist on npm.
 - **Minor/major bumps need confirmation** — any bump to the middle or first number (`y.x.x` → `y.(x+1).0` or `(y+1).0.0`) requires explicit user approval. These signal breaking changes or feature milestones and the user controls the narrative.
 - **Publish order matters** — upstream packages must publish before downstream packages can bump their deps. A version bump in a downstream package is only valid after the upstream version it references is live on npm.
-- **Docs/tests/CI-only PRs skip the bump** — per the PR template, enforced by `scripts/validate-pr.ts`: the version check applies only when published code changed. Every changed file must be markdown/docs text and images, `tests/`, `examples/`, `.github/`, `tsconfig.test.json`, or `vitest.config.ts` — nothing else; `package.json`, `scripts/`, `bin/` and every other config still require the bump.
+- **Docs/tests/CI-only PRs skip the bump** — per the PR template, enforced by `scripts/validate-pr.ts` (`scripts/validate-pr-paths.ts`): the version check is skipped only when every changed file is exempt. The exemption list: `*.md` anywhere; the root `llm.txt`; `*.txt` under `docs/`; images (`png`, `svg`, `jpg`, `jpeg`, `gif`, `webp`) only under `docs/`; `tests/` and `test/` at the repo root; `__tests__/` directories at any depth; anything under `.github/` or `examples/`; the root `tsconfig.test.json` and `vitest.config.ts`. Nothing else is exempt — any `package.json`, any lock file (`package-lock.json`, `*.lock`, at any path), `src/`, `scripts/`, `bin/` and every other config always requires the bump.
 
 ### PR Health Verification
 
@@ -237,6 +241,7 @@ See `.claude/code-standards.md` for the full standard. Every agent **must** read
 
 ## CI
 
-Every repo uses the same reusable CI workflow (`.github/workflows/reusable-ci.yml`).
-It runs: `npm install → typecheck → lint → test --coverage → build → publish`.
-CI auto-publishes on merge to main (NPM_TOKEN in GitHub secrets).
+Sibling repos run the same pipeline by calling `jverneuer/browsercore-dev/.github/workflows/reusable-ci.yml@main`;
+dev itself runs the equivalent inline `build.yml` (a repo self-call fails at startup).
+The pipeline runs: `npm install → typecheck → lint → test --coverage → build → publish`.
+CI auto-publishes on merge to main via npm OIDC trusted publishing — no token; never re-add `NODE_AUTH_TOKEN`.

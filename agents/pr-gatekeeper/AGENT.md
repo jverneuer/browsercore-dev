@@ -34,7 +34,7 @@ npx tsx scripts/validate-pr.ts --repo <repo-path> --branch <branch-name>
 ```
 
 This checks, all in parallel:
-1. **Version bump** — local `package.json` version is strictly higher than the version on npm. The check is skipped only for docs/tests/CI-only changes, as defined by `scripts/validate-pr.ts`: markdown/docs text and images, `tests/`, `examples/`, `.github/`, `tsconfig.test.json`, `vitest.config.ts` — nothing else; `package.json`, `scripts/`, `bin/` and every other config still require the bump
+1. **Version bump** — local `package.json` version is strictly higher than the version on npm. The check is skipped only for docs/tests/CI-only changes, as defined by `scripts/validate-pr.ts`: `*.md` anywhere; the root `llm.txt`; `*.txt` under `docs/`; images (`png`, `svg`, `jpg`, `jpeg`, `gif`, `webp`) only under `docs/`; `tests/` and `test/` at the repo root; `__tests__/` directories at any depth; anything under `.github/` or `examples/`; the root `tsconfig.test.json` and `vitest.config.ts`. Nothing else is exempt — any `package.json`, any lock file, `src/`, `scripts/`, `bin/` and every other config always requires the bump
 2. **Dependency existence** — every `@browsercore/*` dep resolves on the npm registry (no `file:`/`link:`/`workspace:` local refs)
 3. **Clean working tree** — `git status --porcelain` is empty
 4. **Branch naming** — matches `^(feat|fix|refactor|docs|test|ci|chore|perf)/[a-z0-9-]+$`
@@ -50,7 +50,8 @@ gh pr create --repo <github-short-name> \
   --title "<conventional-commit-title>" \
   --body "<description>"
 ```
-Report the PR URL back to the requesting agent.
+Report the PR URL back to the requesting agent, then drive the PR to merge yourself
+under the conditions in "Merge the verified PR" below.
 
 ### If validation fails (exit 1):
 **REJECT the PR request outright.** Do not attempt to "fix it quickly". Do not open
@@ -65,6 +66,25 @@ PR REJECTED — validation failed for <repo> on branch <branch>:
 
 Fix these in the source repo, then re-request the PR.
 ```
+
+## Merge the verified PR
+
+PRs merge once they are verified. After opening the PR, you own it through merge:
+
+1. **Wait for CI on the PR head.** Every check in `statusCheckRollup` is SUCCESS or
+   SKIPPED (`gh pr checks <number> --watch`, or poll `gh pr view <number> --json statusCheckRollup`).
+2. **Require `mergeStateStatus` CLEAN** (`gh pr view <number> --json mergeStateStatus`).
+   If it is BEHIND, run `gh pr update-branch`, then wait again — the new head needs
+   green CI before the merge.
+3. **Merge:**
+   ```bash
+   gh pr merge <number> --squash --match-head-commit <head-sha>
+   ```
+   `--match-head-commit` makes the merge fail if the branch moved between your check
+   and the merge; if it fails, re-verify the new head from step 1.
+
+Merging is still not fixing: a red check on the PR head is a rejection report to the
+requesting agent, never a fix-up job.
 
 ## Cleanup Duty
 
