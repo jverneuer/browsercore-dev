@@ -37,7 +37,7 @@ depend on X (upstream in the DAG) are affected.
 
 ### Step 2: Dispatch in topological layers
 
-Only dependents that pin the changed package EXACTLY (no caret range) need a dep bump; caret-range dependents pick a patch up on their next install. Resolve the current pins at dispatch time — `scripts/resolve-graph.ts` plus each dependent's `package.json` — never from a previous dispatch.
+Only dependents that pin the changed package EXACTLY (no caret range) need a dep bump. Caret-range dependents without a lockfile pick a patch up on their next install; caret-range dependents that track a `package-lock.json` (contracts, dev, devtools, platform-workers, proxy, tls, crawlee) need a lockfile-refresh PR instead. Resolve the current pins at dispatch time — `scripts/resolve-graph.ts` plus each dependent's `package.json` — never from a previous dispatch.
 
 Dispatch the exact-pin dependents layer by layer (parallel within a layer), and wait for each layer's publishes before dispatching the next.
 

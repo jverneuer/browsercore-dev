@@ -156,7 +156,7 @@ Agent definitions: `agents/{type}/AGENT.md`. Every agent **must** read `.claude/
 
 - **NEVER delete a repo directory** — no `rm -rf`, `rm -r`, or equivalent on `../browsercore-*` or `../browsersmith`. Deleting a repo directory destroys its memory DB permanently. If a repo needs a clean checkout, `git clean -fdx` inside the repo — never remove the repo itself.
 - **NEVER gitignore `.memory/`** — the SQLite DB at `.memory/browsercore.db` is the cross-session knowledge base. It must be tracked by git.
-- **NEVER use `npm link` across repos** — it creates fragile symlinks that break on relocation, and the gate (`scripts/validate-pr.ts`) rejects every committed `file:` / `link:` / `workspace:` reference. Local development uses `file:` references only in throwaway copies that are never committed; `file:` / `link:` / `workspace:` references are never committed.
+- **NEVER use `npm link` across repos** — it creates fragile symlinks that break on relocation, and the gate (`scripts/validate-pr.ts`) rejects every committed `file:` / `link:` / `workspace:` reference on an `@browsercore/*` dependency. Local development uses `file:` references only in throwaway copies that are never committed; `file:` / `link:` / `workspace:` references are never committed.
 
 ## Cross-Repo Workflow
 
@@ -241,6 +241,7 @@ See `.claude/code-standards.md` for the full standard. Every agent **must** read
 
 ## CI
 
-Every repo uses the same reusable CI workflow (`.github/workflows/reusable-ci.yml`).
-It runs: `npm install → typecheck → lint → test --coverage → build → publish`.
-CI auto-publishes on merge to main (NPM_TOKEN in GitHub secrets).
+Sibling repos run the same pipeline by calling `jverneuer/browsercore-dev/.github/workflows/reusable-ci.yml@main`;
+dev itself runs the equivalent inline `build.yml` (a repo self-call fails at startup).
+The pipeline runs: `npm install → typecheck → lint → test --coverage → build → publish`.
+CI auto-publishes on merge to main via npm OIDC trusted publishing — no token; never re-add `NODE_AUTH_TOKEN`.

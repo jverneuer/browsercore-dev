@@ -34,7 +34,7 @@ npx tsx scripts/validate-pr.ts --repo <repo-path> --branch <branch-name>
 ```
 
 This checks, all in parallel:
-1. **Version bump** — local `package.json` version is strictly higher than the version on npm. The check is skipped only for docs/tests/CI-only changes, as defined by `scripts/validate-pr.ts`: markdown/docs text and images, `tests/`, `examples/`, `.github/`, `tsconfig.test.json`, `vitest.config.ts` — nothing else; `package.json`, `scripts/`, `bin/` and every other config still require the bump
+1. **Version bump** — local `package.json` version is strictly higher than the version on npm. The check is skipped only for docs/tests/CI-only changes, as defined by `scripts/validate-pr.ts`: `*.md` anywhere; the root `llm.txt`; `*.txt` under `docs/`; images (`png`, `svg`, `jpg`, `jpeg`, `gif`, `webp`) only under `docs/`; `tests/` and `test/` at the repo root; `__tests__/` directories at any depth; anything under `.github/` or `examples/`; the root `tsconfig.test.json` and `vitest.config.ts`. Nothing else is exempt — any `package.json`, any lock file, `src/`, `scripts/`, `bin/` and every other config always requires the bump
 2. **Dependency existence** — every `@browsercore/*` dep resolves on the npm registry (no `file:`/`link:`/`workspace:` local refs)
 3. **Clean working tree** — `git status --porcelain` is empty
 4. **Branch naming** — matches `^(feat|fix|refactor|docs|test|ci|chore|perf)/[a-z0-9-]+$`

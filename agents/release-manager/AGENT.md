@@ -40,7 +40,7 @@ npx tsx scripts/resolve-graph.ts
 
 Read `workspace/graph.json` to determine the release order. Releases proceed
 in DAG order, Layer 0 → 5 (contracts/compression/crypto/cookies/profiles/dev,
-then transport, tls/http1/http2, fetch/quic, testing/http3/devtools, browsersmith).
+then transport/proxy/platform-workers, tls/http1/http2, fetch/quic, testing/http3/devtools, browsersmith/crawlee).
 
 ### Step 2: Bump versions, layer by layer
 
