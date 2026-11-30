@@ -1,6 +1,6 @@
 # memory/index.md — Master Index
 
-Auto-maintained. Last updated: 2026-11-15 (dep alignment + h2 HPACK fix recorded).
+Auto-maintained. Last updated: 2026-11-30 (state after the 2026-11-29/30 release trains; stale 2026-08 refactor-status and 2026-11-28 PR-snapshot facts superseded).
 
 ## Open Questions (0)
 
@@ -8,27 +8,27 @@ No open questions.
 
 ## Facts by Scope
 
-### architecture (3)
-platform-composition-root · no-hard-wires-invariant · polyrepo-layer-boundaries
+### architecture (15)
+certificate-validation-default · connection-fidelity-open-followups · extracted-backends · fetch-stale-connection-retry · http2-preface-ping-and-headers-hook · no-hard-wires-invariant · owner-decisions-in-force · platform-composition-root · polyrepo-layer-boundaries · remediation-2-7-complete-2026-11-17 · replaceability-audit-2026-11-16 · runtime-coupling-audit-2026-11-16 · tls12-building-blocks · unification-program-complete-2026-11-17 · workers-platform-feasibility
 
 ### contracts (3)
-platform-interface · transport-interface · event-provider
+event-provider · platform-interface · transport-interface
 
-### patterns (2)
-platform-threading-pattern · polyrepo-dep-resolution
+### patterns (4)
+platform-threading · polyrepo-dep-resolution · stacked-branches-squash-merge-runbook · verify-composed-stack-by-execution
 
-### operational (6)
-npm-publish-flow · ci-reusable-workflow · current-version-landscape · repo-recovery-2026-08-09 · platform-refactor-status · dep-alignment-2026-11-15
+### operational (26)
+actions-run-creation-degradation-2026-11-16 · cascade-break-contracts-0.2.8-2026-11-28 · ci-reusable-workflow · coordinator-notes · crawlee-package-2026-11-16 · current-versions · dep-alignment-2026-11-15 · dev-ci-self-call-broken · event-bus-hygiene-in-flight · external-integrations-prepared-2026-11-17 · fingerprint-fidelity-wave-2026-11-15 · fix-program-complete-2026-11-16 · local-npm-path-broken · local-tooling-notes · npm-publish-flow · oidc-publish-diagnostics · oidc-trusted-publishing-live · open-threads-2026-11-30 · oxlint-1-95-lint-drift · oxlint-tsgolint-peer-drift-2026-11 · proxy-chain-complete-2026-11-16 · release-trains-2026-11-29-30 · release-wave-2026-11-15 · repo-recovery-2026-08-09 · test-hardening-complete-2026-11-18 · verification-marketing-wave-2026-11-17
 
-### bugs (3)
-bug6-key-schedule · bug2-adapter-fallback · h2-hpack-reuse-desync (FIXED in 0.2.10, pending PR)
+### bugs (9)
+bug2-adapter-fallback · bug6-key-schedule · certificate-signature-parse-throw · create-client-no-platform · gap-report-false-cells · h1-over-tls-no-response · h2-hpack-reuse-desync · http1-interim-desync · stack-findings-issues-2026-11-16
 
 ## Confidence Distribution
 
 | Range | Count | Notes |
 |---|---|---|
-| 0.9–1.0 (verbatim) | 14 | Code-verified, ADRs, contract fields |
-| 0.7–0.9 (strong) | 1 | Multi-file inference |
+| 0.9–1.0 (verbatim) | 56 | npm/GitHub-verified, code-verified, ADRs |
+| 0.7–0.9 (strong) | 1 | Multi-file inference, machine-observed |
 | 0.5–0.7 (weak) | 0 | — |
 
 ## Incident Log
