@@ -40,7 +40,7 @@ To genuinely typecheck tests (vitest only transpiles them), add a `tsconfig.test
 "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit"
 ```
 
-The base declares compilerOptions only (`noEmit`, declaration flags off). `rootDir` and `include` are declared by the consumer: relative paths in a tsconfig resolve against the file that declares them, so the base's own paths would resolve inside the installed `@browsercore/dev` package and could never match consumer files. Declare `exclude` locally only if you broaden `include` beyond the `src`/`tests` globs.
+The test base declares compilerOptions only (`noEmit`, declaration flags off). `rootDir` and `include` are declared by the consumer: relative paths in a tsconfig resolve against the file that declares them, so the base's own paths would resolve inside the installed `@browsercore/dev` package and could never match consumer files. Declare `exclude` locally only if you broaden `include` beyond the `src`/`tests` globs.
 
 ### vitest
 
@@ -74,14 +74,14 @@ npx vitest run --coverage
 npx coverage-md
 ```
 
-The bin reads `coverage/coverage-summary.json` (written by the `json-summary` reporter) and writes `COVERAGE.md` and `coverage/badge.json` to the package root.
+The bin reads `coverage/coverage-summary.json` (written by the `json-summary` reporter), writes `COVERAGE.md` to the package root, and writes `.github/coverage-badge.json` for the badge.
 
 ## Scripts
 
 | Command | Runs |
 | --- | --- |
 | `npm run typecheck` | `tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit` |
-| `npm run lint` | `oxlint --type-aware src/` |
+| `npm run lint` | `oxlint --type-aware src/ scripts/` |
 | `npm test` | `vitest run` |
 | `npm run build` | `tsc -p tsconfig.build.json` |
 
@@ -91,15 +91,14 @@ To produce a coverage report:
 
 ```sh
 npx vitest run --coverage
-node scripts/coverage-md.mjs    # writes COVERAGE.md + coverage/badge.json
+npx coverage-md    # writes COVERAGE.md + .github/coverage-badge.json
 ```
 
 Provider is `@vitest/coverage-v8`. The report is generated from `coverage/coverage-summary.json`.
 
-
 ## Contributing
 
-Contributions are welcome: bug reports, reproductions, docs and code alike. Start with [CONTRIBUTING.md](CONTRIBUTING.md); the full guide lives in the [browsersmith repo](https://github.com/jverneuer/browsersmith/blob/main/CONTRIBUTING.md). First timer? Check the [`good first issue`](https://github.com/jverneuer/browsercore-dev/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) label. Security issues: [SECURITY.md](SECURITY.md), never a public issue.
+Contributions are welcome: bug reports, reproductions, docs and code alike. Start with [CONTRIBUTING.md](CONTRIBUTING.md); the full guide lives in the [browsersmith repo](https://github.com/jverneuer/browsersmith/blob/main/CONTRIBUTING.md). If you are new, start with the [`good first issue`](https://github.com/jverneuer/browsercore-dev/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) label. Security issues: [SECURITY.md](SECURITY.md), never a public issue.
 
 ## License
 
