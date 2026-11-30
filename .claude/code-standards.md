@@ -219,12 +219,12 @@ Code comments follow the same line: they say why the code is as it is, never how
 
 ## 24. Wire constants are verified against the oracle
 
-Wire constants and protocol facts — IANA numbers, alert codes, extension numbers, cipher suites, Chromium and BoringSSL behaviour — are verified against the oracle's own source at the pinned revision before use. They are never taken from memory or from an author's or reviewer's claim. The verification is part of the change: a pinned test (an alert-description table test is the reference form) or a citation of the oracle source in the code.
+Wire constants and protocol facts — IANA numbers, alert codes, extension numbers, cipher suites, Chromium and BoringSSL behaviour — are verified against the oracle's own source at the pinned revision before use. They are never taken from memory or from an author's or reviewer's claim. The verification is part of the change: a pinned test (the reference form is tls's `tests/alert-description-table.test.ts`) or a citation of the oracle source in the code.
 
 ## 25. Exported interfaces evolve additively
 
 - **A new required member on an exported interface, or a narrowed parameter, is a breaking change.** Ship the new member optional and document who always sets it — otherwise every implementor, including every dependent's test fakes, breaks on its next install.
-- **Every adversarial review of a Layer 0–2 package includes typecheck + unit tests of every dependent's origin/main against the packed change**, not only the release gate — dependents resolve `@browsercore/*` by caret range with no lockfile, so the break lands on their next CI run after publish.
+- **Every adversarial review of a Layer 0–2 package (0: contracts, compression, crypto, cookies, profiles, dev; 1: transport, proxy, platform-workers; 2: tls, http1, http2) includes typecheck + unit tests of every dependent's origin/main against the packed change**, not only the release gate — dependents resolve `@browsercore/*` by a mix of caret ranges and exact pins, and several track a lockfile (contracts, proxy, platform-workers, tls, devtools, crawlee) — the publish lands on the next CI run of exactly those dependents that declare a caret range and track no lockfile; an exact-pin dependent breaks only in its own bump PR, a lockfile-tracked one only when the lockfile is refreshed.
 
 ## 26. Option and policy inputs are validated
 
