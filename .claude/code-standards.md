@@ -217,6 +217,29 @@ Code comments follow the same line: they say why the code is as it is, never how
 
 ---
 
+## 24. Wire constants are verified against the oracle
+
+Wire constants and protocol facts — IANA numbers, alert codes, extension numbers, cipher suites, Chromium and BoringSSL behaviour — are verified against the oracle's own source at the pinned revision before use. They are never taken from memory or from an author's or reviewer's claim. The verification is part of the change: a pinned test (an alert-description table test is the reference form) or a citation of the oracle source in the code.
+
+## 25. Exported interfaces evolve additively
+
+- **A new required member on an exported interface, or a narrowed parameter, is a breaking change.** Ship the new member optional and document who always sets it — otherwise every implementor, including every dependent's test fakes, breaks on its next install.
+- **Every adversarial review of a Layer 0–2 package includes typecheck + unit tests of every dependent's origin/main against the packed change**, not only the release gate — dependents resolve `@browsercore/*` by caret range with no lockfile, so the break lands on their next CI run after publish.
+
+## 26. Option and policy inputs are validated
+
+Unknown keys and invalid values in option and policy inputs — wrong types, `NaN`, `Infinity` — fail with a typed error before any I/O. Nothing is silently ignored.
+
+## 27. The review loop, push hygiene and release trains
+
+- **Review loop** — every change goes developer → independent critical reviewer → fixes → re-review, until the reviewer approves; then the release gatekeeper. The reviewer is read-only on the branch, runs experiments in throwaway copies, and mutation-checks the tests. A test that is meant to prove a fix is shown to fail without it (the failure is in the report); a property, fragmentation or randomised test is shown to kill its target mutation.
+- **Push hygiene** — the tree is grepped for conflict markers before every push; a long-running author's final report is verified against the tree by someone else; mutation experiments never run `git checkout -- <file>` on uncommitted work.
+- **Live checks** — a failure against a live target is attributed to the client only after real Chrome on the same network at the same moment shows the target loading. Environment-dominated targets are labelled as such.
+- **Release trains** — releases cascade bottom-up, lowest layer first: exact pins create nested duplicate copies when a lower layer publishes later. A package's stacked releases are merged in version order; the gate compares against npm latest only (#52 tracks the comparison tooling). A release's published artifact is proven on a fresh registry install, not on the worktree.
+- **Documentation describes the present** — §23 governs every document: gaps and undone work become GitHub issues, what a version changed belongs in the release notes.
+
+---
+
 ## Lint (oxlint)
 
 Plugins: `typescript`, `unicorn`, `import`. All correctness/suspicious/pedantic rules are errors.
