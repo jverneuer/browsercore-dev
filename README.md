@@ -74,7 +74,7 @@ npx vitest run --coverage
 npx coverage-md
 ```
 
-The bin reads `coverage/coverage-summary.json` (written by the `json-summary` reporter) and writes `COVERAGE.md` and `coverage/badge.json` to the package root.
+The bin reads `coverage/coverage-summary.json` (written by the `json-summary` reporter), writes `COVERAGE.md` to the package root, and writes `.github/coverage-badge.json` for the badge.
 
 ## Scripts
 
@@ -96,10 +96,9 @@ node scripts/coverage-md.mjs    # writes COVERAGE.md + coverage/badge.json
 
 Provider is `@vitest/coverage-v8`. The report is generated from `coverage/coverage-summary.json`.
 
-
 ## Contributing
 
-Contributions are welcome: bug reports, reproductions, docs and code alike. Start with [CONTRIBUTING.md](CONTRIBUTING.md); the full guide lives in the [browsersmith repo](https://github.com/jverneuer/browsersmith/blob/main/CONTRIBUTING.md). First timer? Check the [`good first issue`](https://github.com/jverneuer/browsercore-dev/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) label. Security issues: [SECURITY.md](SECURITY.md), never a public issue.
+Contributions are welcome: bug reports, reproductions, docs and code alike. Start with [CONTRIBUTING.md](CONTRIBUTING.md); the full guide lives in the [browsersmith repo](https://github.com/jverneuer/browsersmith/blob/main/CONTRIBUTING.md). If you are new, start with the [`good first issue`](https://github.com/jverneuer/browsercore-dev/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) label. Security issues: [SECURITY.md](SECURITY.md), never a public issue.
 
 ## License
 
