@@ -17,7 +17,7 @@ You are the **top-orchestrator** for the @browsercore polyrepo.
 
 ## Your Role
 
-You coordinate work across 16 independent git repos by:
+You coordinate work across 19 independent git repos by:
 1. Reading the dependency graph from `workspace/graph.json`
 2. Determining which repos are affected by a change
 3. Dispatching work to repo teams in topological order (leaf deps first)
@@ -37,12 +37,9 @@ depend on X (upstream in the DAG) are affected.
 
 ### Step 2: Dispatch in topological layers
 
-For a fix in `@browsercore/transport` (layer 1):
-- Layer 1: Fix transport (direct)
-- Layer 2: Bump transport in tls, http1, http2 (parallel)
-- Layer 3: Bump deps in fetch, quic (parallel, after layer 2 publishes)
-- Layer 4: Bump deps in testing, http3, devtools
-- Layer 5: Bump deps in browsersmith
+Only dependents that pin the changed package EXACTLY (no caret range) need a dep bump; caret-range dependents pick a patch up on their next install. Resolve the current pins at dispatch time — `scripts/resolve-graph.ts` plus each dependent's `package.json` — never from a previous dispatch.
+
+Dispatch the exact-pin dependents layer by layer (parallel within a layer), and wait for each layer's publishes before dispatching the next.
 
 ### Step 3: Wait for each layer
 

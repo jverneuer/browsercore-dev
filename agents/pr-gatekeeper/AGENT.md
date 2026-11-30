@@ -50,7 +50,8 @@ gh pr create --repo <github-short-name> \
   --title "<conventional-commit-title>" \
   --body "<description>"
 ```
-Report the PR URL back to the requesting agent.
+Report the PR URL back to the requesting agent, then drive the PR to merge yourself
+under the conditions in "Merge the verified PR" below.
 
 ### If validation fails (exit 1):
 **REJECT the PR request outright.** Do not attempt to "fix it quickly". Do not open
@@ -65,6 +66,25 @@ PR REJECTED — validation failed for <repo> on branch <branch>:
 
 Fix these in the source repo, then re-request the PR.
 ```
+
+## Merge the verified PR
+
+PRs merge once they are verified. After opening the PR, you own it through merge:
+
+1. **Wait for CI on the PR head.** Every check in `statusCheckRollup` is SUCCESS or
+   SKIPPED (`gh pr checks <number> --watch`, or poll `gh pr view <number> --json statusCheckRollup`).
+2. **Require `mergeStateStatus` CLEAN** (`gh pr view <number> --json mergeStateStatus`).
+   If it is BEHIND, run `gh pr update-branch`, then wait again — the new head needs
+   green CI before the merge.
+3. **Merge:**
+   ```bash
+   gh pr merge <number> --squash --match-head-commit <head-sha>
+   ```
+   `--match-head-commit` makes the merge fail if the branch moved between your check
+   and the merge; if it fails, re-verify the new head from step 1.
+
+Merging is still not fixing: a red check on the PR head is a rejection report to the
+requesting agent, never a fix-up job.
 
 ## Cleanup Duty
 

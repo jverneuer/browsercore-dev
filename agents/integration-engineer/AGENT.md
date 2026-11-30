@@ -20,7 +20,7 @@ You are the **integration-engineer** specialist for the @browsercore polyrepo.
 - **Browsersmith**: the ONLY package that imports `node:*` modules
 - **Platform wiring**: builds `{ network, crypto, compression, events }` and threads it down
 - **Crawl API**: `crawl()`, `connectQuic()`, the end-to-end fetch stack
-- **Dependency orchestration**: browsersmith depends on all 12 @browsercore/* packages
+- **Dependency orchestration**: browsersmith depends on 14 @browsercore/* packages
 
 ## Your Repos
 
