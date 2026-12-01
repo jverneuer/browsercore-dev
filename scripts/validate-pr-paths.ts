@@ -310,6 +310,12 @@ export interface VersionEvaluationInput {
     /** What npm reported about the package's published versions. */
     readonly npm: NpmViewResult;
     readonly classification: PathClassification;
+    /**
+     * Version in `package.json` at the merge-base with origin/main, or null
+     * when it could not be read. A docs/tests/CI-only branch is measured
+     * against where it was cut, not against whatever has since been released.
+     */
+    readonly mergeBaseVersion?: string | null;
 }
 
 export type VersionDecision = { readonly status: "pass" | "warn" | "fail"; readonly message: string };
@@ -322,7 +328,7 @@ const MAX_LISTED_OFFENDERS = 10;
  * I/O happens in validate-pr.ts and arrives here as plain data.
  */
 export function evaluateVersion(input: VersionEvaluationInput): VersionDecision {
-    const { pkgName, localVersion, npm, classification } = input;
+    const { pkgName, localVersion, npm, classification, mergeBaseVersion } = input;
 
     // FAIL CLOSED: a version we could neither confirm nor refute is not
     // "never published" — refusing to validate is the only safe answer, so the
@@ -340,28 +346,39 @@ export function evaluateVersion(input: VersionEvaluationInput): VersionDecision 
         return { status: "pass", message: `${pkgName} is not yet on npm; version ${localVersion} is publishable` };
     }
 
-    const ordering = compareSemver(localVersion, npmVersion);
-    if (ordering === null) {
-        return { status: "warn", message: `Cannot compare local ${localVersion} with npm ${npmVersion} (non-semver); verify manually` };
-    }
-
+    // A docs/tests/CI-only branch is measured against its own starting point,
+    // not against whatever has since been released: cutting a docs branch
+    // before the latest release must not demand a version the branch never
+    // touched. Without a readable merge-base version the npm comparison stands.
     if (classification.kind === "docs-tests-ci-only") {
+        const baseVersion = mergeBaseVersion ?? null;
+        const baseline = baseVersion ?? npmVersion;
+        const baselineLabel = baseVersion === null ? "npm" : "merge-base with origin/main";
+        const ordering = compareSemver(localVersion, baseline);
+        if (ordering === null) {
+            return { status: "warn", message: `Cannot compare local ${localVersion} with ${baselineLabel} ${baseline} (non-semver); verify manually` };
+        }
         if (ordering < 0) {
             return {
                 status: "fail",
-                message: `${pkgName}: a docs/tests/CI-only change must not lower the version; npm is at ${npmVersion}`,
+                message: `${pkgName}: a docs/tests/CI-only change must not lower the version; ${baselineLabel} is at ${baseline}`,
             };
         }
         if (ordering === 0) {
             return {
                 status: "pass",
-                message: `${pkgName}: docs/tests/CI-only change — no version bump required (PR-template rule); npm stays at ${npmVersion} and CI skips the publish`,
+                message: `${pkgName}: docs/tests/CI-only change — no version bump required (PR-template rule); ${baselineLabel} stays at ${baseline} and CI skips the publish`,
             };
         }
         return {
             status: "warn",
             message: `Version is bumped to ${localVersion} although no published code changed; merging will publish a release whose content is identical to ${npmVersion}`,
         };
+    }
+
+    const ordering = compareSemver(localVersion, npmVersion);
+    if (ordering === null) {
+        return { status: "warn", message: `Cannot compare local ${localVersion} with npm ${npmVersion} (non-semver); verify manually` };
     }
 
     if (ordering <= 0) {

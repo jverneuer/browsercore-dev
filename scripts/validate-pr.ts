@@ -20,7 +20,8 @@
  *      every other config or dotfile are published code and always require the
  *      bump (see validate-pr-paths.ts, the pure decision core this check
  *      delegates to). A docs/tests/CI-only branch must also not LOWER the
- *      version. If npm cannot be reached or its answer cannot be parsed, the
+ *      version relative to its merge-base with origin/main. If npm cannot be
+ *      reached or its answer cannot be parsed, the
  *      version check FAILS — an unverified registry never counts as "never
  *      published".
  *   2. Every @browsercore/* dependency resolves on the npm registry (a
@@ -179,7 +180,12 @@ async function runGit(repoPath: string, args: readonly string[]): Promise<GitRes
 type ChangedFilesOutcome =
     | { readonly kind: "undetermined" }
     | { readonly kind: "empty" }
-    | { readonly kind: "classified"; readonly classification: PathClassification };
+    | {
+        readonly kind: "classified";
+        readonly classification: PathClassification;
+        /** Merge-base object name, or null when it could not be determined. */
+        readonly mergeBase: string | null;
+    };
 
 /** merge-base prints a full object name (SHA-1 = 40, SHA-256 = 64 hex chars). */
 const COMMIT_HASH_RE = /^[0-9a-f]{40,64}$/iu;
@@ -230,7 +236,28 @@ function classifyChangedFilesOutcome(boundary: DiffBoundary): ChangedFilesOutcom
     return {
         kind: "classified",
         classification: classifyChangedFiles(boundary.files, boundary.deleted),
+        mergeBase: boundary.mergeBase,
     };
+}
+
+/**
+ * The `package.json` version at an already-validated commit — the baseline a
+ * docs/tests/CI-only branch is measured against. Null when the blob is
+ * unreadable or has no string version; the caller then falls back to npm.
+ */
+async function packageVersionAtCommit(repoPath: string, commit: string | null): Promise<string | null> {
+    if (commit === null) { return null; }
+    const shown = await runGit(repoPath, ["show", `${commit}:package.json`]);
+    if (!shown.ok) { return null; }
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(shown.stdout);
+    } catch {
+        return null;
+    }
+    if (typeof parsed !== "object" || parsed === null) { return null; }
+    const version = (parsed as Record<string, unknown>)["version"];
+    return typeof version === "string" ? version : null;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -240,7 +267,11 @@ function classifyChangedFilesOutcome(boundary: DiffBoundary): ChangedFilesOutcom
 /** The pure decision carries no check kind — tag it for the report here. */
 const asVersionResult = (decision: VersionDecision): CheckResult => ({ kind: "version", ...decision });
 
-async function checkVersionBump(pkg: PackageJson, changedFiles: ChangedFilesOutcome): Promise<readonly CheckResult[]> {
+async function checkVersionBump(
+    pkg: PackageJson,
+    changedFiles: ChangedFilesOutcome,
+    mergeBaseVersion: string | null,
+): Promise<readonly CheckResult[]> {
     // Fail fast BEFORE any npm I/O: an empty diff is already a hard fail and
     // the registry answer would go unused.
     if (changedFiles.kind === "empty") {
@@ -265,6 +296,7 @@ async function checkVersionBump(pkg: PackageJson, changedFiles: ChangedFilesOutc
         localVersion: pkg.version,
         npm,
         classification,
+        mergeBaseVersion,
     }))];
 }
 
@@ -401,12 +433,13 @@ async function runAllChecks(
     branch: string,
     pkg: PackageJson,
     changedFiles: ChangedFilesOutcome,
+    mergeBaseVersion: string | null,
 ): Promise<readonly CheckResult[]> {
     // Pure synchronous check — there is nothing to await, so it stays out of
     // the npm/git fan-out.
     const branchName = checkBranchName(branch);
     const [version, deps, worktree, stray] = await Promise.all([
-        checkVersionBump(pkg, changedFiles),
+        checkVersionBump(pkg, changedFiles, mergeBaseVersion),
         checkDependencies(pkg),
         checkWorktreeClean(repoPath),
         checkStrayBranches(repoPath, branch),
@@ -477,11 +510,15 @@ async function main(): Promise<void> {
         process.exit(1);
     }
 
-    // The version check needs the branch's changed files, so the diff is taken
-    // before the checks fan out (git is fast; the npm calls stay parallel).
+    // The version check needs the branch's changed files and the version at
+    // its merge-base, so both are taken before the checks fan out (git is
+    // fast; the npm calls stay parallel).
     const changedFiles = classifyChangedFilesOutcome(await changedFilesRelativeToOriginMain(repoPath));
+    const mergeBaseVersion = changedFiles.kind === "classified"
+        ? await packageVersionAtCommit(repoPath, changedFiles.mergeBase)
+        : null;
 
-    const results = await runAllChecks(repoPath, parsed.branch, pkgResult.pkg, changedFiles);
+    const results = await runAllChecks(repoPath, parsed.branch, pkgResult.pkg, changedFiles, mergeBaseVersion);
     process.exit(report(results));
 }
 

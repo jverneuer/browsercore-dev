@@ -593,3 +593,97 @@ describe("evaluateVersion", () => {
         expect(decision.message).toBe(message);
     });
 });
+
+describe("evaluateVersion — docs-only baseline is the merge-base", () => {
+    const docsOnly: PathClassification = { kind: "docs-tests-ci-only" };
+    const publishedWith = (offending: readonly string[]): PathClassification => ({
+        kind: "published-code",
+        offending,
+    });
+
+    it("passes a docs-only branch that kept the merge-base version while npm moved ahead", () => {
+        const decision = evaluateVersion({
+            pkgName: "@browsercore/dev",
+            localVersion: "0.2.3",
+            npm: { kind: "resolved", version: "0.2.4" },
+            classification: docsOnly,
+            mergeBaseVersion: "0.2.3",
+        });
+        expect(decision).toEqual({
+            status: "pass",
+            message:
+                "@browsercore/dev: docs/tests/CI-only change — no version bump required (PR-template rule);"
+                + " merge-base with origin/main stays at 0.2.3 and CI skips the publish",
+        });
+    });
+
+    it("fails a docs-only branch that lowers the version below the merge-base", () => {
+        const decision = evaluateVersion({
+            pkgName: "@browsercore/dev",
+            localVersion: "0.2.2",
+            npm: { kind: "resolved", version: "0.2.4" },
+            classification: docsOnly,
+            mergeBaseVersion: "0.2.3",
+        });
+        expect(decision).toEqual({
+            status: "fail",
+            message:
+                "@browsercore/dev: a docs/tests/CI-only change must not lower the version;"
+                + " merge-base with origin/main is at 0.2.3",
+        });
+    });
+
+    it("warns when a docs-only branch bumps above the merge-base", () => {
+        const decision = evaluateVersion({
+            pkgName: "@browsercore/dev",
+            localVersion: "0.2.4",
+            npm: { kind: "resolved", version: "0.2.4" },
+            classification: docsOnly,
+            mergeBaseVersion: "0.2.3",
+        });
+        expect(decision.status).toBe("warn");
+        expect(decision.message).toContain("although no published code changed");
+    });
+
+    it("still requires a published-code change to bump above npm, not just above the merge-base", () => {
+        const decision = evaluateVersion({
+            pkgName: "@browsercore/dev",
+            localVersion: "0.2.3",
+            npm: { kind: "resolved", version: "0.2.3" },
+            classification: publishedWith(["src/x.ts"]),
+            mergeBaseVersion: "0.2.0",
+        });
+        expect(decision).toEqual({
+            status: "fail",
+            message:
+                "Version 0.2.3 is not bumped above npm version 0.2.3. Bump with: npm version patch --no-git-tag-version"
+                + " The docs/tests/CI-only exemption does not apply because of: src/x.ts",
+        });
+    });
+
+    it("falls back to the npm comparison when the merge-base version is unavailable", () => {
+        const decision = evaluateVersion({
+            pkgName: "@browsercore/dev",
+            localVersion: "0.2.2",
+            npm: { kind: "resolved", version: "0.2.3" },
+            classification: docsOnly,
+            mergeBaseVersion: null,
+        });
+        expect(decision).toEqual({
+            status: "fail",
+            message: "@browsercore/dev: a docs/tests/CI-only change must not lower the version; npm is at 0.2.3",
+        });
+    });
+
+    it("warns as before when the local version is non-semver against the merge-base", () => {
+        const decision = evaluateVersion({
+            pkgName: "@browsercore/dev",
+            localVersion: "0.2.3-beta.1",
+            npm: { kind: "resolved", version: "0.2.3" },
+            classification: docsOnly,
+            mergeBaseVersion: "0.2.3",
+        });
+        expect(decision.status).toBe("warn");
+        expect(decision.message).toContain("non-semver");
+    });
+});
