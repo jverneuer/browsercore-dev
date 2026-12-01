@@ -168,6 +168,85 @@ describe("classifyChangedFiles — exclusions (published code)", () => {
     });
 });
 
+describe("classifyChangedFiles — deletions", () => {
+    const withDeletions = (files: readonly string[], deleted: readonly string[]): PathClassification =>
+        classifyChangedFiles(files, deleted);
+
+    it("exempts a deletion under docs/ of a non-Markdown, non-image type", () => {
+        expect(withDeletions(["docs/codedoc/output.json"], ["docs/codedoc/output.json"])).toEqual({
+            kind: "docs-tests-ci-only",
+        });
+    });
+
+    it("exempts a deletion under docs/ at any depth and extension", () => {
+        expect(withDeletions(["docs/raw/legacy.bin"], ["docs/raw/legacy.bin"])).toEqual({
+            kind: "docs-tests-ci-only",
+        });
+    });
+
+    it("does not exempt a PRESENT non-doc file under docs/", () => {
+        expect(withDeletions(["docs/data.json"], [])).toEqual({
+            kind: "published-code",
+            offending: ["docs/data.json"],
+        });
+    });
+
+    it("exempts deletions of stray non-source artifacts", () => {
+        const strays = [
+            "browsercore-crypto-0.1.5.tgz",
+            ".DS_Store",
+            "debug.log",
+            "README.md.swp",
+            "notes.txt~",
+        ];
+        for (const path of strays) {
+            expect(withDeletions([path], [path])).toEqual({ kind: "docs-tests-ci-only" });
+        }
+    });
+
+    it("does not exempt an editor dropping outside the root", () => {
+        expect(withDeletions(["lib/notes.txt~"], ["lib/notes.txt~"])).toEqual({
+            kind: "published-code",
+            offending: ["lib/notes.txt~"],
+        });
+        expect(withDeletions(["src/backup.bak"], ["src/backup.bak"])).toEqual({
+            kind: "published-code",
+            offending: ["src/backup.bak"],
+        });
+    });
+
+    it("never exempts a deleted src/ or bin/ file", () => {
+        expect(withDeletions(["src/gone.ts"], ["src/gone.ts"])).toEqual({
+            kind: "published-code",
+            offending: ["src/gone.ts"],
+        });
+        expect(withDeletions(["bin/gone.mjs"], ["bin/gone.mjs"])).toEqual({
+            kind: "published-code",
+            offending: ["bin/gone.mjs"],
+        });
+    });
+
+    it("never exempts a deleted manifest, even under docs/", () => {
+        expect(withDeletions(["package.json"], ["package.json"])).toEqual({
+            kind: "published-code",
+            offending: ["package.json"],
+        });
+        expect(withDeletions(["docs/package.json"], ["docs/package.json"])).toEqual({
+            kind: "published-code",
+            offending: ["docs/package.json"],
+        });
+        expect(withDeletions(["package-lock.json"], ["package-lock.json"])).toEqual({
+            kind: "published-code",
+            offending: ["package-lock.json"],
+        });
+    });
+
+    it("keeps deleting test, CI and example files exempt", () => {
+        const files = ["tests/gone.test.ts", ".github/workflows/old.yml", "examples/gone.ts"];
+        expect(withDeletions(files, files)).toEqual({ kind: "docs-tests-ci-only" });
+    });
+});
+
 describe("splitDiffPaths — NUL-separated git output", () => {
     it("splits NUL-terminated output and drops the trailing empty entry", () => {
         expect(splitDiffPaths("src/index.ts\0tests/moved.ts\0")).toEqual(["src/index.ts", "tests/moved.ts"]);

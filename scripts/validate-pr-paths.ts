@@ -6,7 +6,9 @@
  * here as pure functions over plain data, unit-tested in
  * tests/validate-pr-paths.test.ts without touching the network or filesystem:
  *
- *   1. classifyChangedFiles — which changed paths count as docs/tests/CI-only.
+ *   1. classifyChangedFiles — which changed paths count as docs/tests/CI-only,
+ *                             deletions included (a deleted docs file or stray
+ *                             artifact changes no published code).
  *   2. evaluateVersion      — pass/warn/fail for the version checklist item,
  *                             given the npm registry state and the path
  *                             classification.
@@ -125,6 +127,24 @@ function isTestOnlyRootConfig(path: string): boolean {
     return path === "tsconfig.test.json" || path === "vitest.config.ts";
 }
 
+/** A deletion under docs/ removes documentation only — nothing ships from docs/. */
+function isDeletedDocsPath(segments: readonly string[]): boolean {
+    return segments.length > 1 && segments[0] === "docs";
+}
+
+/** Editor and agent droppings, which can only sit at the repository root. */
+const ROOT_DROPPING_RE = /^(?:~.*|\.#.*|#.*#|\.aider.*|.*\.swp|.*\.swo|.*\.tmp|.*\.orig|.*\.rej|.*\.bak|.*~)$/u;
+
+/**
+ * Stray non-source artifacts (a tracked tarball, OS metadata, a log, root
+ * editor droppings) carry no published code, so deleting one is exempt.
+ */
+function isDeletedStrayArtifact(path: string, segments: readonly string[]): boolean {
+    const base = basename(path);
+    if (base.endsWith(".tgz") || base === ".DS_Store" || base.endsWith(".log")) { return true; }
+    return segments.length === 1 && ROOT_DROPPING_RE.test(base);
+}
+
 function isExemptPath(path: string): boolean {
     const segments = path.split("/");
     return isDoc(path, segments)
@@ -137,26 +157,37 @@ function isExemptPath(path: string): boolean {
 
 /**
  * Classify the branch's changed files (from `git diff --name-only`) against the
- * version-bump exemption. Empty input is NOT docs/tests/CI-only — it proves
+ * version-bump exemption. `deleted` lists the changed paths that were DELETED
+ * (from `git diff --diff-filter=D --name-only`); a deletion cannot change the
+ * published package unless it removes src/, bin/ or a manifest-listed file, so
+ * a deleted docs/ file or stray artifact stays exempt while a deleted module or
+ * manifest still offends. Empty input is NOT docs/tests/CI-only — it proves
  * nothing, and validate-pr.ts fails the gate on an empty diff upstream.
  */
-export function classifyChangedFiles(files: readonly string[]): PathClassification {
+export function classifyChangedFiles(files: readonly string[], deleted: readonly string[] = []): PathClassification {
     const paths = files.filter((file) => file !== "");
     if (paths.length === 0) {
         return { kind: "published-code", offending: [] };
     }
 
+    const deletedPaths = new Set(deleted);
     const offending = new Set<string>();
     for (const path of paths) {
+        const segments = path.split("/");
         const base = basename(path);
-        // Manifest/lock check FIRST: tests/package.json is still a manifest.
+        // Manifest/lock check FIRST: tests/package.json is still a manifest,
+        // and deleting one still changes what npm publishes.
         if (NEVER_EXEMPT_BASENAMES.has(base) || base.endsWith(".lock")) {
             offending.add(path);
             continue;
         }
-        if (!isExemptPath(path)) {
-            offending.add(path);
+        if (isExemptPath(path)) {
+            continue;
         }
+        if (deletedPaths.has(path) && (isDeletedDocsPath(segments) || isDeletedStrayArtifact(path, segments))) {
+            continue;
+        }
+        offending.add(path);
     }
     return offending.size === 0
         ? { kind: "docs-tests-ci-only" }

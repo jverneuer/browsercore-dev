@@ -184,14 +184,24 @@ type ChangedFilesOutcome =
 /** merge-base prints a full object name (SHA-1 = 40, SHA-256 = 64 hex chars). */
 const COMMIT_HASH_RE = /^[0-9a-f]{40,64}$/iu;
 
-async function changedFilesRelativeToOriginMain(repoPath: string): Promise<readonly string[] | null> {
+/** The branch's diff against origin/main, as the version exemption needs it. */
+interface DiffBoundary {
+    /** Validated merge-base object name, or null when it could not be determined. */
+    readonly mergeBase: string | null;
+    /** Every changed path, or null when the diff itself failed. */
+    readonly files: readonly string[] | null;
+    /** The subset of `files` the branch deletes. */
+    readonly deleted: readonly string[];
+}
+
+async function changedFilesRelativeToOriginMain(repoPath: string): Promise<DiffBoundary> {
     // Best-effort refresh: an offline or shallow clone must still gate, and a
     // stale origin/main only risks a stale exemption baseline.
     await runGit(repoPath, ["fetch", "origin", "main", "--quiet"]);
     const base = await runGit(repoPath, ["merge-base", "origin/main", "HEAD"]);
     const mergeBase = base.ok ? base.stdout.trim() : "";
     // The hash is fed back as a git argument — validate it before use (§12).
-    if (!COMMIT_HASH_RE.test(mergeBase)) { return null; }
+    if (!COMMIT_HASH_RE.test(mergeBase)) { return { mergeBase: null, files: null, deleted: [] }; }
     // `--no-renames` is load-bearing: with rename detection a PURE rename lists
     // only its DESTINATION (`git mv src/index.ts tests/moved.ts` would look
     // like a tests-only change while the published package loses the module).
@@ -203,14 +213,24 @@ async function changedFilesRelativeToOriginMain(repoPath: string): Promise<reado
     // classify as a path starting with `"tests` — a false refusal. NUL
     // output is always the raw path.
     const diff = await runGit(repoPath, ["diff", "-z", "--no-renames", "--name-only", mergeBase, "HEAD"]);
-    if (!diff.ok) { return null; }
-    return splitDiffPaths(diff.stdout);
+    const deletions = await runGit(
+        repoPath,
+        ["diff", "-z", "--no-renames", "--diff-filter=D", "--name-only", mergeBase, "HEAD"],
+    );
+    return {
+        mergeBase,
+        files: diff.ok ? splitDiffPaths(diff.stdout) : null,
+        deleted: deletions.ok ? splitDiffPaths(deletions.stdout) : [],
+    };
 }
 
-function classifyChangedFilesOutcome(files: readonly string[] | null): ChangedFilesOutcome {
-    if (files === null) { return { kind: "undetermined" }; }
-    if (files.length === 0) { return { kind: "empty" }; }
-    return { kind: "classified", classification: classifyChangedFiles(files) };
+function classifyChangedFilesOutcome(boundary: DiffBoundary): ChangedFilesOutcome {
+    if (boundary.files === null) { return { kind: "undetermined" }; }
+    if (boundary.files.length === 0) { return { kind: "empty" }; }
+    return {
+        kind: "classified",
+        classification: classifyChangedFiles(boundary.files, boundary.deleted),
+    };
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
