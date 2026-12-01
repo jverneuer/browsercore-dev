@@ -20,7 +20,8 @@
  *      every other config or dotfile are published code and always require the
  *      bump (see validate-pr-paths.ts, the pure decision core this check
  *      delegates to). A docs/tests/CI-only branch must also not LOWER the
- *      version. If npm cannot be reached or its answer cannot be parsed, the
+ *      version relative to its merge-base with origin/main. If npm cannot be
+ *      reached or its answer cannot be parsed, the
  *      version check FAILS — an unverified registry never counts as "never
  *      published".
  *   2. Every @browsercore/* dependency resolves on the npm registry (a
@@ -28,9 +29,19 @@
  *   3. Working tree is clean (no uncommitted changes)
  *   4. Branch name matches the conventional prefix pattern
  *   5. No stray local branches (warning, not a failure)
+ *   6. The checkout at --repo is actually on --branch; the changed-file
+ *      boundary diffs HEAD, so validating anything else would check the
+ *      wrong branch's changes under the requested branch's name
+ *   7. No other OPEN PR of the same repository declares this branch's version
+ *      or a lower one — stacked releases merge in ascending order, or the
+ *      lower branch can never publish (skipped with a warning when gh cannot
+ *      answer)
  *
  * Usage:
  *   npx tsx scripts/validate-pr.ts --repo ../browsercore-crypto --branch feat/my-branch
+ *
+ * The checkout at --repo must currently be on --branch — its HEAD is what
+ * gets diffed and validated.
  *
  * Exit codes: 0 = safe to open PR, 1 = validation failed.
  */
@@ -38,7 +49,7 @@
 import { execFile, type ExecException, type ExecFileOptionsWithStringEncoding } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { resolve as resolvePath } from "node:path";
-import { classifyChangedFiles, evaluateVersion, parseNpmViewVersion, classifyNpmViewFailure, splitDiffPaths, type NpmViewResult, type PathClassification, type VersionDecision } from "./validate-pr-paths.js";
+import { checkoutBranchMessage, classifyChangedFiles, evaluateOpenPrVersions, evaluateVersion, parseNpmViewVersion, classifyNpmViewFailure, splitDiffPaths, type NpmViewResult, type OpenPullRequestVersion, type PathClassification, type VersionDecision } from "./validate-pr-paths.js";
 
 const NPM_TIMEOUT_MS = 30_000;
 
@@ -46,7 +57,7 @@ const NPM_TIMEOUT_MS = 30_000;
 // Result model — discriminated union, one status per check (standard §6)
 // ═══════════════════════════════════════════════════════════════════════════
 
-type CheckKind = "version" | "dependency" | "worktree" | "branch-name" | "stray-branches";
+type CheckKind = "version" | "version-conflict" | "dependency" | "worktree" | "branch-name" | "branch-checkout" | "stray-branches";
 
 interface CheckResult {
     readonly kind: CheckKind;
@@ -166,6 +177,81 @@ async function runGit(repoPath: string, args: readonly string[]): Promise<GitRes
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
+// Open-PR lister — gh is best-effort; when it cannot answer the check warns
+// ═══════════════════════════════════════════════════════════════════════════
+
+interface OpenPullRequestRef {
+    readonly headRefName: string;
+    readonly number: number;
+}
+
+const GITHUB_REMOTE_RE = /github\.com[/:]([^/]+)\/([^/]+?)(?:\.git)?$/u;
+
+/** "owner/repo" from origin, or null when the remote is not GitHub. */
+async function githubSlug(repoPath: string): Promise<string | null> {
+    const remote = await runGit(repoPath, ["remote", "get-url", "origin"]);
+    if (!remote.ok) { return null; }
+    const match = GITHUB_REMOTE_RE.exec(remote.stdout.trim());
+    if (match === null) { return null; }
+    const owner = match[1];
+    const repo = match[2];
+    if (owner === undefined || repo === undefined) { return null; }
+    return `${owner}/${repo}`;
+}
+
+/** The repository's open PRs, or null when gh cannot answer. */
+async function listOpenPullRequests(repoPath: string): Promise<readonly OpenPullRequestRef[] | null> {
+    const { error, stdout } = await execCommand(
+        "gh",
+        ["pr", "list", "--state", "open", "--json", "headRefName,number"],
+        { cwd: repoPath, encoding: "utf8", timeout: NPM_TIMEOUT_MS },
+    );
+    if (error !== null) { return null; }
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(stdout);
+    } catch {
+        return null;
+    }
+    if (!Array.isArray(parsed)) { return null; }
+    const entries: readonly unknown[] = parsed;
+    const result: OpenPullRequestRef[] = [];
+    for (const entry of entries) {
+        if (typeof entry !== "object" || entry === null) { return null; }
+        const obj = entry as Record<string, unknown>;
+        if (typeof obj["headRefName"] !== "string" || typeof obj["number"] !== "number") { return null; }
+        result.push({ headRefName: obj["headRefName"], number: obj["number"] });
+    }
+    return result;
+}
+
+/** The package.json version on a PR head branch, or null when unreadable. */
+async function fetchPackageVersionFromPullRequest(repoPath: string, headRefName: string): Promise<string | null> {
+    const slug = await githubSlug(repoPath);
+    if (slug === null) { return null; }
+    const { error, stdout } = await execCommand(
+        "gh",
+        [
+            "api",
+            `repos/${slug}/contents/package.json?ref=${encodeURIComponent(headRefName)}`,
+            "--header",
+            "Accept: application/vnd.github.raw",
+        ],
+        { cwd: repoPath, encoding: "utf8", timeout: NPM_TIMEOUT_MS },
+    );
+    if (error !== null) { return null; }
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(stdout);
+    } catch {
+        return null;
+    }
+    if (typeof parsed !== "object" || parsed === null) { return null; }
+    const version = (parsed as Record<string, unknown>)["version"];
+    return typeof version === "string" ? version : null;
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
 // Changed-file boundary — the git output the version exemption is decided on
 // ═══════════════════════════════════════════════════════════════════════════
 
@@ -179,19 +265,34 @@ async function runGit(repoPath: string, args: readonly string[]): Promise<GitRes
 type ChangedFilesOutcome =
     | { readonly kind: "undetermined" }
     | { readonly kind: "empty" }
-    | { readonly kind: "classified"; readonly classification: PathClassification };
+    | {
+        readonly kind: "classified";
+        readonly classification: PathClassification;
+        /** Merge-base object name, or null when it could not be determined. */
+        readonly mergeBase: string | null;
+    };
 
 /** merge-base prints a full object name (SHA-1 = 40, SHA-256 = 64 hex chars). */
 const COMMIT_HASH_RE = /^[0-9a-f]{40,64}$/iu;
 
-async function changedFilesRelativeToOriginMain(repoPath: string): Promise<readonly string[] | null> {
+/** The branch's diff against origin/main, as the version exemption needs it. */
+interface DiffBoundary {
+    /** Validated merge-base object name, or null when it could not be determined. */
+    readonly mergeBase: string | null;
+    /** Every changed path, or null when the diff itself failed. */
+    readonly files: readonly string[] | null;
+    /** The subset of `files` the branch deletes. */
+    readonly deleted: readonly string[];
+}
+
+async function changedFilesRelativeToOriginMain(repoPath: string): Promise<DiffBoundary> {
     // Best-effort refresh: an offline or shallow clone must still gate, and a
     // stale origin/main only risks a stale exemption baseline.
     await runGit(repoPath, ["fetch", "origin", "main", "--quiet"]);
     const base = await runGit(repoPath, ["merge-base", "origin/main", "HEAD"]);
     const mergeBase = base.ok ? base.stdout.trim() : "";
     // The hash is fed back as a git argument — validate it before use (§12).
-    if (!COMMIT_HASH_RE.test(mergeBase)) { return null; }
+    if (!COMMIT_HASH_RE.test(mergeBase)) { return { mergeBase: null, files: null, deleted: [] }; }
     // `--no-renames` is load-bearing: with rename detection a PURE rename lists
     // only its DESTINATION (`git mv src/index.ts tests/moved.ts` would look
     // like a tests-only change while the published package loses the module).
@@ -203,14 +304,45 @@ async function changedFilesRelativeToOriginMain(repoPath: string): Promise<reado
     // classify as a path starting with `"tests` — a false refusal. NUL
     // output is always the raw path.
     const diff = await runGit(repoPath, ["diff", "-z", "--no-renames", "--name-only", mergeBase, "HEAD"]);
-    if (!diff.ok) { return null; }
-    return splitDiffPaths(diff.stdout);
+    const deletions = await runGit(
+        repoPath,
+        ["diff", "-z", "--no-renames", "--diff-filter=D", "--name-only", mergeBase, "HEAD"],
+    );
+    return {
+        mergeBase,
+        files: diff.ok ? splitDiffPaths(diff.stdout) : null,
+        deleted: deletions.ok ? splitDiffPaths(deletions.stdout) : [],
+    };
 }
 
-function classifyChangedFilesOutcome(files: readonly string[] | null): ChangedFilesOutcome {
-    if (files === null) { return { kind: "undetermined" }; }
-    if (files.length === 0) { return { kind: "empty" }; }
-    return { kind: "classified", classification: classifyChangedFiles(files) };
+function classifyChangedFilesOutcome(boundary: DiffBoundary): ChangedFilesOutcome {
+    if (boundary.files === null) { return { kind: "undetermined" }; }
+    if (boundary.files.length === 0) { return { kind: "empty" }; }
+    return {
+        kind: "classified",
+        classification: classifyChangedFiles(boundary.files, boundary.deleted),
+        mergeBase: boundary.mergeBase,
+    };
+}
+
+/**
+ * The `package.json` version at an already-validated commit — the baseline a
+ * docs/tests/CI-only branch is measured against. Null when the blob is
+ * unreadable or has no string version; the caller then falls back to npm.
+ */
+async function packageVersionAtCommit(repoPath: string, commit: string | null): Promise<string | null> {
+    if (commit === null) { return null; }
+    const shown = await runGit(repoPath, ["show", `${commit}:package.json`]);
+    if (!shown.ok) { return null; }
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(shown.stdout);
+    } catch {
+        return null;
+    }
+    if (typeof parsed !== "object" || parsed === null) { return null; }
+    const version = (parsed as Record<string, unknown>)["version"];
+    return typeof version === "string" ? version : null;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -220,7 +352,21 @@ function classifyChangedFilesOutcome(files: readonly string[] | null): ChangedFi
 /** The pure decision carries no check kind — tag it for the report here. */
 const asVersionResult = (decision: VersionDecision): CheckResult => ({ kind: "version", ...decision });
 
-async function checkVersionBump(pkg: PackageJson, changedFiles: ChangedFilesOutcome): Promise<readonly CheckResult[]> {
+/**
+ * Without the changed-file list the exemption cannot be proven, so the
+ * strictest classification stands in for it.
+ */
+function classificationOf(changedFiles: ChangedFilesOutcome): PathClassification {
+    return changedFiles.kind === "classified"
+        ? changedFiles.classification
+        : { kind: "published-code", offending: [] };
+}
+
+async function checkVersionBump(
+    pkg: PackageJson,
+    changedFiles: ChangedFilesOutcome,
+    mergeBaseVersion: string | null,
+): Promise<readonly CheckResult[]> {
     // Fail fast BEFORE any npm I/O: an empty diff is already a hard fail and
     // the registry answer would go unused.
     if (changedFiles.kind === "empty") {
@@ -228,12 +374,7 @@ async function checkVersionBump(pkg: PackageJson, changedFiles: ChangedFilesOutc
     }
 
     const npm = await npmView(pkg.name, "latest");
-
-    // Without the changed-file list the exemption cannot be proven, so fall
-    // back to the strict always-bump rule (the warning below says why).
-    const classification: PathClassification = changedFiles.kind === "classified"
-        ? changedFiles.classification
-        : { kind: "published-code", offending: [] };
+    const classification = classificationOf(changedFiles);
     const results: CheckResult[] = changedFiles.kind === "undetermined"
         ? [warn("version", "Could not determine the changed files relative to origin/main; requiring the version bump")]
         : [];
@@ -245,7 +386,54 @@ async function checkVersionBump(pkg: PackageJson, changedFiles: ChangedFilesOutc
         localVersion: pkg.version,
         npm,
         classification,
+        mergeBaseVersion,
     }))];
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Check 7 — no other open PR of the same repo holds this or a lower version
+// ═══════════════════════════════════════════════════════════════════════════
+
+async function checkOpenPrVersions(
+    repoPath: string,
+    pkg: PackageJson,
+    classification: PathClassification,
+    mergeBaseVersion: string | null,
+    branch: string,
+): Promise<CheckResult> {
+    const listed = await listOpenPullRequests(repoPath);
+    if (listed === null) {
+        return warn("version-conflict", "Could not list open PRs with gh; skipped the stacked-release version check");
+    }
+
+    // Only other branches can conflict — the branch being validated is
+    // expected to appear once it has a PR of its own.
+    const others = listed.filter((pr) => pr.headRefName !== branch);
+    const fetched: readonly { readonly number: number; readonly version: string | null }[] = await Promise.all(
+        others.map(async (pr) => ({
+            number: pr.number,
+            version: await fetchPackageVersionFromPullRequest(repoPath, pr.headRefName),
+        })),
+    );
+    const openPullRequests: readonly OpenPullRequestVersion[] = fetched
+        .filter((entry): entry is { readonly number: number; readonly version: string } => entry.version !== null)
+        .map((entry) => ({ number: entry.number, version: entry.version }));
+    const unreadablePullRequests: readonly number[] = fetched
+        .filter((entry) => entry.version === null)
+        .map((entry) => entry.number)
+        .sort((a, b) => a - b);
+
+    return {
+        kind: "version-conflict",
+        ...evaluateOpenPrVersions({
+            pkgName: pkg.name,
+            localVersion: pkg.version,
+            baseVersion: mergeBaseVersion,
+            classification,
+            openPullRequests,
+            unreadablePullRequests,
+        }),
+    };
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -373,6 +561,22 @@ async function checkStrayBranches(repoPath: string, currentBranch: string): Prom
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
+// Check 6 — the checkout is on the named branch
+// ═══════════════════════════════════════════════════════════════════════════
+
+async function checkCheckoutBranch(repoPath: string, branch: string): Promise<CheckResult> {
+    const head = await runGit(repoPath, ["rev-parse", "--abbrev-ref", "HEAD"]);
+    if (!head.ok) {
+        return warn("branch-checkout", "Could not resolve HEAD; verify the checkout is on the requested branch manually");
+    }
+    const mismatch = checkoutBranchMessage(head.stdout.trim(), branch);
+    if (mismatch === null) {
+        return pass("branch-checkout", `Checkout is on '${branch}'`);
+    }
+    return fail("branch-checkout", mismatch);
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
 // Orchestration — run all checks in parallel (npm calls are the slow path)
 // ═══════════════════════════════════════════════════════════════════════════
 
@@ -381,17 +585,21 @@ async function runAllChecks(
     branch: string,
     pkg: PackageJson,
     changedFiles: ChangedFilesOutcome,
+    mergeBaseVersion: string | null,
 ): Promise<readonly CheckResult[]> {
     // Pure synchronous check — there is nothing to await, so it stays out of
     // the npm/git fan-out.
     const branchName = checkBranchName(branch);
-    const [version, deps, worktree, stray] = await Promise.all([
-        checkVersionBump(pkg, changedFiles),
+    const classification = classificationOf(changedFiles);
+    const [version, conflict, deps, worktree, checkout, stray] = await Promise.all([
+        checkVersionBump(pkg, changedFiles, mergeBaseVersion),
+        checkOpenPrVersions(repoPath, pkg, classification, mergeBaseVersion, branch),
         checkDependencies(pkg),
         checkWorktreeClean(repoPath),
+        checkCheckoutBranch(repoPath, branch),
         checkStrayBranches(repoPath, branch),
     ]);
-    return [...version, ...deps, worktree, branchName, stray];
+    return [...version, conflict, ...deps, worktree, branchName, checkout, stray];
 }
 
 function report(results: readonly CheckResult[]): number {
@@ -446,7 +654,11 @@ function parseArgs(argv: readonly string[]): ParsedArgs {
 async function main(): Promise<void> {
     const parsed = parseArgs(process.argv.slice(2));
     if ("error" in parsed) {
-        console.error(`Usage: npx tsx scripts/validate-pr.ts --repo <path> --branch <branch>\n  ${parsed.error}`);
+        console.error(
+            `Usage: npx tsx scripts/validate-pr.ts --repo <path> --branch <branch>\n`
+            + `  The checkout at <path> must be on <branch>; its HEAD is what gets validated.\n`
+            + `  ${parsed.error}`,
+        );
         process.exit(1);
     }
 
@@ -457,11 +669,15 @@ async function main(): Promise<void> {
         process.exit(1);
     }
 
-    // The version check needs the branch's changed files, so the diff is taken
-    // before the checks fan out (git is fast; the npm calls stay parallel).
+    // The version check needs the branch's changed files and the version at
+    // its merge-base, so both are taken before the checks fan out (git is
+    // fast; the npm calls stay parallel).
     const changedFiles = classifyChangedFilesOutcome(await changedFilesRelativeToOriginMain(repoPath));
+    const mergeBaseVersion = changedFiles.kind === "classified"
+        ? await packageVersionAtCommit(repoPath, changedFiles.mergeBase)
+        : null;
 
-    const results = await runAllChecks(repoPath, parsed.branch, pkgResult.pkg, changedFiles);
+    const results = await runAllChecks(repoPath, parsed.branch, pkgResult.pkg, changedFiles, mergeBaseVersion);
     process.exit(report(results));
 }
 

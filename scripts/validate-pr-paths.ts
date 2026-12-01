@@ -6,7 +6,9 @@
  * here as pure functions over plain data, unit-tested in
  * tests/validate-pr-paths.test.ts without touching the network or filesystem:
  *
- *   1. classifyChangedFiles — which changed paths count as docs/tests/CI-only.
+ *   1. classifyChangedFiles — which changed paths count as docs/tests/CI-only,
+ *                             deletions included (a deleted docs file or stray
+ *                             artifact changes no published code).
  *   2. evaluateVersion      — pass/warn/fail for the version checklist item,
  *                             given the npm registry state and the path
  *                             classification.
@@ -125,6 +127,24 @@ function isTestOnlyRootConfig(path: string): boolean {
     return path === "tsconfig.test.json" || path === "vitest.config.ts";
 }
 
+/** A deletion under docs/ removes documentation only — nothing ships from docs/. */
+function isDeletedDocsPath(segments: readonly string[]): boolean {
+    return segments.length > 1 && segments[0] === "docs";
+}
+
+/** Editor and agent droppings, which can only sit at the repository root. */
+const ROOT_DROPPING_RE = /^(?:~.*|\.#.*|#.*#|\.aider.*|.*\.swp|.*\.swo|.*\.tmp|.*\.orig|.*\.rej|.*\.bak|.*~)$/u;
+
+/**
+ * Stray non-source artifacts (a tracked tarball, OS metadata, a log, root
+ * editor droppings) carry no published code, so deleting one is exempt.
+ */
+function isDeletedStrayArtifact(path: string, segments: readonly string[]): boolean {
+    const base = basename(path);
+    if (base.endsWith(".tgz") || base === ".DS_Store" || base.endsWith(".log")) { return true; }
+    return segments.length === 1 && ROOT_DROPPING_RE.test(base);
+}
+
 function isExemptPath(path: string): boolean {
     const segments = path.split("/");
     return isDoc(path, segments)
@@ -137,26 +157,37 @@ function isExemptPath(path: string): boolean {
 
 /**
  * Classify the branch's changed files (from `git diff --name-only`) against the
- * version-bump exemption. Empty input is NOT docs/tests/CI-only — it proves
+ * version-bump exemption. `deleted` lists the changed paths that were DELETED
+ * (from `git diff --diff-filter=D --name-only`); a deletion cannot change the
+ * published package unless it removes src/, bin/ or a manifest-listed file, so
+ * a deleted docs/ file or stray artifact stays exempt while a deleted module or
+ * manifest still offends. Empty input is NOT docs/tests/CI-only — it proves
  * nothing, and validate-pr.ts fails the gate on an empty diff upstream.
  */
-export function classifyChangedFiles(files: readonly string[]): PathClassification {
+export function classifyChangedFiles(files: readonly string[], deleted: readonly string[] = []): PathClassification {
     const paths = files.filter((file) => file !== "");
     if (paths.length === 0) {
         return { kind: "published-code", offending: [] };
     }
 
+    const deletedPaths = new Set(deleted);
     const offending = new Set<string>();
     for (const path of paths) {
+        const segments = path.split("/");
         const base = basename(path);
-        // Manifest/lock check FIRST: tests/package.json is still a manifest.
+        // Manifest/lock check FIRST: tests/package.json is still a manifest,
+        // and deleting one still changes what npm publishes.
         if (NEVER_EXEMPT_BASENAMES.has(base) || base.endsWith(".lock")) {
             offending.add(path);
             continue;
         }
-        if (!isExemptPath(path)) {
-            offending.add(path);
+        if (isExemptPath(path)) {
+            continue;
         }
+        if (deletedPaths.has(path) && (isDeletedDocsPath(segments) || isDeletedStrayArtifact(path, segments))) {
+            continue;
+        }
+        offending.add(path);
     }
     return offending.size === 0
         ? { kind: "docs-tests-ci-only" }
@@ -279,6 +310,12 @@ export interface VersionEvaluationInput {
     /** What npm reported about the package's published versions. */
     readonly npm: NpmViewResult;
     readonly classification: PathClassification;
+    /**
+     * Version in `package.json` at the merge-base with origin/main, or null
+     * when it could not be read. A docs/tests/CI-only branch is measured
+     * against where it was cut, not against whatever has since been released.
+     */
+    readonly mergeBaseVersion?: string | null;
 }
 
 export type VersionDecision = { readonly status: "pass" | "warn" | "fail"; readonly message: string };
@@ -291,7 +328,7 @@ const MAX_LISTED_OFFENDERS = 10;
  * I/O happens in validate-pr.ts and arrives here as plain data.
  */
 export function evaluateVersion(input: VersionEvaluationInput): VersionDecision {
-    const { pkgName, localVersion, npm, classification } = input;
+    const { pkgName, localVersion, npm, classification, mergeBaseVersion } = input;
 
     // FAIL CLOSED: a version we could neither confirm nor refute is not
     // "never published" — refusing to validate is the only safe answer, so the
@@ -309,28 +346,39 @@ export function evaluateVersion(input: VersionEvaluationInput): VersionDecision 
         return { status: "pass", message: `${pkgName} is not yet on npm; version ${localVersion} is publishable` };
     }
 
-    const ordering = compareSemver(localVersion, npmVersion);
-    if (ordering === null) {
-        return { status: "warn", message: `Cannot compare local ${localVersion} with npm ${npmVersion} (non-semver); verify manually` };
-    }
-
+    // A docs/tests/CI-only branch is measured against its own starting point,
+    // not against whatever has since been released: cutting a docs branch
+    // before the latest release must not demand a version the branch never
+    // touched. Without a readable merge-base version the npm comparison stands.
     if (classification.kind === "docs-tests-ci-only") {
+        const baseVersion = mergeBaseVersion ?? null;
+        const baseline = baseVersion ?? npmVersion;
+        const baselineLabel = baseVersion === null ? "npm" : "merge-base with origin/main";
+        const ordering = compareSemver(localVersion, baseline);
+        if (ordering === null) {
+            return { status: "warn", message: `Cannot compare local ${localVersion} with ${baselineLabel} ${baseline} (non-semver); verify manually` };
+        }
         if (ordering < 0) {
             return {
                 status: "fail",
-                message: `${pkgName}: a docs/tests/CI-only change must not lower the version; npm is at ${npmVersion}`,
+                message: `${pkgName}: a docs/tests/CI-only change must not lower the version; ${baselineLabel} is at ${baseline}`,
             };
         }
         if (ordering === 0) {
             return {
                 status: "pass",
-                message: `${pkgName}: docs/tests/CI-only change — no version bump required (PR-template rule); npm stays at ${npmVersion} and CI skips the publish`,
+                message: `${pkgName}: docs/tests/CI-only change — no version bump required (PR-template rule); ${baselineLabel} stays at ${baseline} and CI skips the publish`,
             };
         }
         return {
             status: "warn",
             message: `Version is bumped to ${localVersion} although no published code changed; merging will publish a release whose content is identical to ${npmVersion}`,
         };
+    }
+
+    const ordering = compareSemver(localVersion, npmVersion);
+    if (ordering === null) {
+        return { status: "warn", message: `Cannot compare local ${localVersion} with npm ${npmVersion} (non-semver); verify manually` };
     }
 
     if (ordering <= 0) {
@@ -349,4 +397,96 @@ export function evaluateVersion(input: VersionEvaluationInput): VersionDecision 
         return { status: "fail", message: bumpInstruction };
     }
     return { status: "pass", message: `${pkgName}@${localVersion} is bumped above npm ${npmVersion}` };
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Checkout assertion — the changed-file boundary diffs HEAD
+// ═══════════════════════════════════════════════════════════════════════════
+
+/**
+ * The refusal message for a checkout that is not on the requested branch, or
+ * null when HEAD matches. `--branch` names what the caller believes is
+ * checked out, but the diff is taken from HEAD, so a mismatch would report
+ * one branch's name while validating another branch's changes.
+ */
+export function checkoutBranchMessage(headBranch: string, expectedBranch: string): string | null {
+    return headBranch === expectedBranch ? null : `checkout is on ${headBranch}, expected ${expectedBranch}`;
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Stacked-release order — other open PRs of the same repository
+// ═══════════════════════════════════════════════════════════════════════════
+
+/** An open pull request's declared package version. */
+export interface OpenPullRequestVersion {
+    readonly number: number;
+    readonly version: string;
+}
+
+export interface OpenPrVersionEvaluationInput {
+    readonly pkgName: string;
+    readonly localVersion: string;
+    /** Version at the merge-base with origin/main, or null when unreadable. */
+    readonly baseVersion: string | null;
+    readonly classification: PathClassification;
+    readonly openPullRequests: readonly OpenPullRequestVersion[];
+    /** Open PRs whose package.json version could not be read. */
+    readonly unreadablePullRequests?: readonly number[];
+}
+
+/**
+ * Decide whether another open PR of the same repository blocks this branch.
+ *
+ * Publishing while a lower version is still open and unpublished wedges that
+ * lower branch forever — its version can no longer exceed npm latest — so a
+ * release train must merge in ascending order: a branch may not declare the
+ * same or a lower version than another open PR that still claims a release.
+ * A PR whose version is still the merge-base version claims nothing and is
+ * ignored; a docs/tests/CI-only branch never enters the comparison.
+ */
+export function evaluateOpenPrVersions(input: OpenPrVersionEvaluationInput): VersionDecision {
+    const { pkgName, localVersion, baseVersion, classification, openPullRequests, unreadablePullRequests } = input;
+
+    if (classification.kind === "docs-tests-ci-only") {
+        return { status: "pass", message: `${pkgName}: docs/tests/CI-only change claims no release version` };
+    }
+
+    // FAIL CLOSED: an unread PR could be the lower, unpublished one this branch
+    // would publish ahead of. Reading nothing is not proof that no conflict
+    // exists, and a warning here would let the higher branch wedge it.
+    if (unreadablePullRequests !== undefined && unreadablePullRequests.length > 0) {
+        const listed = [...unreadablePullRequests].sort((a, b) => a - b).map((n) => `#${n}`).join(", ");
+        return {
+            status: "fail",
+            message:
+                `${pkgName}: could not read the package.json version of open PR(s) ${listed};`
+                + ` refusing to validate the stacked-release order (an unread lower PR could publish first and wedge this branch)`,
+        };
+    }
+
+    if (baseVersion === null) {
+        return {
+            status: "warn",
+            message: `${pkgName}: could not read the merge-base version; skipped the stacked-release check`,
+        };
+    }
+
+    const claims = openPullRequests.filter((pr) => (compareSemver(pr.version, baseVersion) ?? 0) > 0);
+    const conflicts = claims
+        .filter((pr) => {
+            const ordering = compareSemver(pr.version, localVersion);
+            return ordering !== null && ordering <= 0;
+        })
+        .sort((a, b) => a.number - b.number);
+
+    if (conflicts.length > 0) {
+        const listed = conflicts.map((pr) => `#${pr.number} (${pr.version})`).join(", ");
+        return {
+            status: "fail",
+            message:
+                `${pkgName}@${localVersion} conflicts with open PR(s) ${listed};`
+                + ` stacked releases must merge in ascending order, so this version cannot publish ahead of them`,
+        };
+    }
+    return { status: "pass", message: `${pkgName}: no open PR of this repository holds the same or a lower version` };
 }

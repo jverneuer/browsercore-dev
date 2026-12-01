@@ -34,11 +34,13 @@ npx tsx scripts/validate-pr.ts --repo <repo-path> --branch <branch-name>
 ```
 
 This checks, all in parallel:
-1. **Version bump** — local `package.json` version is strictly higher than the version on npm. The check is skipped only for docs/tests/CI-only changes, as defined by `scripts/validate-pr.ts`: `*.md` anywhere; the root `llm.txt`; `*.txt` under `docs/`; images (`png`, `svg`, `jpg`, `jpeg`, `gif`, `webp`) only under `docs/`; `tests/` and `test/` at the repo root; `__tests__/` directories at any depth; anything under `.github/` or `examples/`; the root `tsconfig.test.json` and `vitest.config.ts`. Nothing else is exempt — any `package.json`, any lock file, `src/`, `scripts/`, `bin/` and every other config always requires the bump
+1. **Version bump** — local `package.json` version is strictly higher than the version on npm. The check is skipped only for docs/tests/CI-only changes, as defined by `scripts/validate-pr.ts`: `*.md` anywhere; the root `llm.txt`; `*.txt` under `docs/`; images (`png`, `svg`, `jpg`, `jpeg`, `gif`, `webp`) only under `docs/`; `tests/` and `test/` at the repo root; `__tests__/` directories at any depth; anything under `.github/` or `examples/`; the root `tsconfig.test.json` and `vitest.config.ts`; a DELETION under `docs/` of any type; a deletion of a stray artifact (`*.tgz`, `.DS_Store`, `*.log`, root editor droppings). Nothing else is exempt — any `package.json`, any lock file, `src/`, `scripts/`, `bin/` and every other config always requires the bump. A docs/tests/CI-only branch must not lower the version below its merge-base with origin/main
 2. **Dependency existence** — every `@browsercore/*` dep resolves on the npm registry (no `file:`/`link:`/`workspace:` local refs)
 3. **Clean working tree** — `git status --porcelain` is empty
 4. **Branch naming** — matches `^(feat|fix|refactor|docs|test|ci|chore|perf)/[a-z0-9-]+$`
 5. **Stray branches** — warns if extra local branches linger (warning, not a failure)
+6. **Checkout branch** — the checkout at `--repo` must be on `--branch`; HEAD is what gets diffed
+7. **Stacked-release order** — fails when another open PR of the same repository declares this branch's version or a lower one; skipped with a warning when `gh` cannot answer
 
 ## Decision Protocol
 

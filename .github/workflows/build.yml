@@ -59,6 +59,9 @@ jobs:
           console.log('Coverage OK — statements '+s+'%, branches '+b+'%, functions '+f+'%, lines '+l+'% >= '+min+'%');
           "
 
+      # The bin imports ../dist/coverage-md.js, so the build must precede it.
+      - run: npm run build
+
       # The mask stays until every caller repo installs @browsercore/dev >= 0.2.6:
       # a repo pinned to an older dev runs the previous generator, which rejects
       # summaries with a zero-total metric, and an unmasked failure would turn its
@@ -68,17 +71,28 @@ jobs:
       - name: Generate COVERAGE.md + badge
         run: |
           npx coverage-md || true
+
+      # Fallback for consumers without @browsercore/dev >= 0.2.6: there the
+      # generator is missing or writes no badge, and deploy-pages would find
+      # nothing at .github/coverage-badge.json. Remove this step only once all
+      # 16 consumers install @browsercore/dev >= 0.2.6 and the generator itself
+      # produces that file.
+      - name: Write coverage badge when coverage-md did not
+        run: |
+          if [ -f .github/coverage-badge.json ]; then
+            echo "coverage-md wrote .github/coverage-badge.json — keeping it."
+            exit 0
+          fi
           node -e "
           const fs = require('fs');
           const t = JSON.parse(fs.readFileSync('coverage/coverage-summary.json','utf8')).total;
           const pct = t.statements.pct;
-          const color = pct >= 90 ? 'brightgreen' : pct >= 75 ? 'green' : pct >= 50 ? 'yellow' : 'red';
-          const badge = { schemaVersion: 1, label: 'coverage', message: pct+'%', color, namedLogo: 'vitest' };
+          const unknown = pct === 'Unknown';
+          const color = unknown ? 'lightgrey' : pct >= 90 ? 'brightgreen' : pct >= 75 ? 'green' : pct >= 50 ? 'yellow' : 'red';
+          const badge = { schemaVersion: 1, label: 'coverage', message: unknown ? 'n/a' : pct+'%', color, namedLogo: 'vitest' };
           fs.mkdirSync('.github', { recursive: true });
           fs.writeFileSync('.github/coverage-badge.json', JSON.stringify(badge));
           "
-
-      - run: npm run build
 
       - name: Record version
         id: version
