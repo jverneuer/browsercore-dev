@@ -412,3 +412,65 @@ export function evaluateVersion(input: VersionEvaluationInput): VersionDecision 
 export function checkoutBranchMessage(headBranch: string, expectedBranch: string): string | null {
     return headBranch === expectedBranch ? null : `checkout is on ${headBranch}, expected ${expectedBranch}`;
 }
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Stacked-release order — other open PRs of the same repository
+// ═══════════════════════════════════════════════════════════════════════════
+
+/** An open pull request's declared package version. */
+export interface OpenPullRequestVersion {
+    readonly number: number;
+    readonly version: string;
+}
+
+export interface OpenPrVersionEvaluationInput {
+    readonly pkgName: string;
+    readonly localVersion: string;
+    /** Version at the merge-base with origin/main, or null when unreadable. */
+    readonly baseVersion: string | null;
+    readonly classification: PathClassification;
+    readonly openPullRequests: readonly OpenPullRequestVersion[];
+}
+
+/**
+ * Decide whether another open PR of the same repository blocks this branch.
+ *
+ * Publishing while a lower version is still open and unpublished wedges that
+ * lower branch forever — its version can no longer exceed npm latest — so a
+ * release train must merge in ascending order: a branch may not declare the
+ * same or a lower version than another open PR that still claims a release.
+ * A PR whose version is still the merge-base version claims nothing and is
+ * ignored; a docs/tests/CI-only branch never enters the comparison.
+ */
+export function evaluateOpenPrVersions(input: OpenPrVersionEvaluationInput): VersionDecision {
+    const { pkgName, localVersion, baseVersion, classification, openPullRequests } = input;
+
+    if (classification.kind === "docs-tests-ci-only") {
+        return { status: "pass", message: `${pkgName}: docs/tests/CI-only change claims no release version` };
+    }
+    if (baseVersion === null) {
+        return {
+            status: "warn",
+            message: `${pkgName}: could not read the merge-base version; skipped the stacked-release check`,
+        };
+    }
+
+    const claims = openPullRequests.filter((pr) => (compareSemver(pr.version, baseVersion) ?? 0) > 0);
+    const conflicts = claims
+        .filter((pr) => {
+            const ordering = compareSemver(pr.version, localVersion);
+            return ordering !== null && ordering <= 0;
+        })
+        .sort((a, b) => a.number - b.number);
+
+    if (conflicts.length > 0) {
+        const listed = conflicts.map((pr) => `#${pr.number} (${pr.version})`).join(", ");
+        return {
+            status: "fail",
+            message:
+                `${pkgName}@${localVersion} conflicts with open PR(s) ${listed};`
+                + ` stacked releases must merge in ascending order, so this version cannot publish ahead of them`,
+        };
+    }
+    return { status: "pass", message: `${pkgName}: no open PR of this repository holds the same or a lower version` };
+}

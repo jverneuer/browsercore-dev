@@ -3,6 +3,7 @@ import {
     checkoutBranchMessage,
     classifyChangedFiles,
     classifyNpmViewFailure,
+    evaluateOpenPrVersions,
     evaluateVersion,
     parseNpmViewVersion,
     splitDiffPaths,
@@ -704,5 +705,112 @@ describe("checkoutBranchMessage — HEAD must match --branch", () => {
         expect(checkoutBranchMessage("HEAD", "feat/my-branch")).toBe(
             "checkout is on HEAD, expected feat/my-branch",
         );
+    });
+});
+
+describe("evaluateOpenPrVersions — stacked releases publish in ascending order", () => {
+    const published: PathClassification = { kind: "published-code", offending: ["package.json"] };
+    const docsOnly: PathClassification = { kind: "docs-tests-ci-only" };
+    const pr = (number: number, version: string) => ({ number, version });
+
+    it("fails when another open PR declares the same version", () => {
+        expect(evaluateOpenPrVersions({
+            pkgName: "@browsercore/crawlee",
+            localVersion: "0.2.8",
+            baseVersion: "0.2.6",
+            classification: published,
+            openPullRequests: [pr(11, "0.2.8")],
+        })).toEqual({
+            status: "fail",
+            message:
+                "@browsercore/crawlee@0.2.8 conflicts with open PR(s) #11 (0.2.8);"
+                + " stacked releases must merge in ascending order, so this version cannot publish ahead of them",
+        });
+    });
+
+    it("fails when another open PR still holds an unpublished lower version", () => {
+        const decision = evaluateOpenPrVersions({
+            pkgName: "@browsercore/crawlee",
+            localVersion: "0.2.8",
+            baseVersion: "0.2.6",
+            classification: published,
+            openPullRequests: [pr(9, "0.2.7")],
+        });
+        expect(decision.status).toBe("fail");
+        expect(decision.message).toContain("#9 (0.2.7)");
+    });
+
+    it("lists every conflicting PR, sorted by number", () => {
+        const decision = evaluateOpenPrVersions({
+            pkgName: "@browsercore/crawlee",
+            localVersion: "0.2.8",
+            baseVersion: "0.2.6",
+            classification: published,
+            openPullRequests: [pr(14, "0.2.6"), pr(9, "0.2.7"), pr(3, "0.2.8")],
+        });
+        expect(decision.status).toBe("fail");
+        expect(decision.message).toContain("#3 (0.2.8), #9 (0.2.7)");
+    });
+
+    it("passes when every other open PR declares a strictly higher version", () => {
+        const decision = evaluateOpenPrVersions({
+            pkgName: "@browsercore/crawlee",
+            localVersion: "0.2.7",
+            baseVersion: "0.2.6",
+            classification: published,
+            openPullRequests: [pr(12, "0.2.8")],
+        });
+        expect(decision).toEqual({
+            status: "pass",
+            message: "@browsercore/crawlee: no open PR of this repository holds the same or a lower version",
+        });
+    });
+
+    it("ignores an open PR that does not claim a release (still at the merge-base)", () => {
+        const decision = evaluateOpenPrVersions({
+            pkgName: "@browsercore/crawlee",
+            localVersion: "0.2.7",
+            baseVersion: "0.2.6",
+            classification: published,
+            openPullRequests: [pr(21, "0.2.6")],
+        });
+        expect(decision.status).toBe("pass");
+    });
+
+    it("ignores non-semver versions instead of failing", () => {
+        const decision = evaluateOpenPrVersions({
+            pkgName: "@browsercore/crawlee",
+            localVersion: "0.2.7",
+            baseVersion: "0.2.6",
+            classification: published,
+            openPullRequests: [pr(31, "next")],
+        });
+        expect(decision.status).toBe("pass");
+    });
+
+    it("skips the comparison for a docs/tests/CI-only change", () => {
+        expect(evaluateOpenPrVersions({
+            pkgName: "@browsercore/crawlee",
+            localVersion: "0.2.6",
+            baseVersion: "0.2.6",
+            classification: docsOnly,
+            openPullRequests: [pr(41, "0.2.6")],
+        })).toEqual({
+            status: "pass",
+            message: "@browsercore/crawlee: docs/tests/CI-only change claims no release version",
+        });
+    });
+
+    it("warns and skips when the merge-base version is unavailable", () => {
+        expect(evaluateOpenPrVersions({
+            pkgName: "@browsercore/crawlee",
+            localVersion: "0.2.7",
+            baseVersion: null,
+            classification: published,
+            openPullRequests: [pr(51, "0.2.7")],
+        })).toEqual({
+            status: "warn",
+            message: "@browsercore/crawlee: could not read the merge-base version; skipped the stacked-release check",
+        });
     });
 });
