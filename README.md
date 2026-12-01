@@ -76,6 +76,8 @@ npx coverage-md
 
 The bin reads `coverage/coverage-summary.json` (written by the `json-summary` reporter), writes `COVERAGE.md` to the package root, and writes `.github/coverage-badge.json` for the badge.
 
+A metric with no trackable items — istanbul reports its `pct` as `"Unknown"` — renders as `n/a` in the tables and grades the badge neutral (`lightgrey`) instead of as a failure.
+
 ## Scripts
 
 | Command | Runs |

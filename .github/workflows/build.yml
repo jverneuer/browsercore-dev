@@ -59,9 +59,15 @@ jobs:
           console.log('Coverage OK — statements '+s+'%, branches '+b+'%, functions '+f+'%, lines '+l+'% >= '+min+'%');
           "
 
+      # The mask stays until every caller repo installs @browsercore/dev >= 0.2.6:
+      # a repo pinned to an older dev runs the previous generator, which rejects
+      # summaries with a zero-total metric, and an unmasked failure would turn its
+      # CI red. stderr is left visible so a generator breakage is diagnosable in
+      # the log while the step stays non-blocking; remove the `|| true` once 0.2.6
+      # has propagated everywhere.
       - name: Generate COVERAGE.md + badge
         run: |
-          npx coverage-md 2>/dev/null || true
+          npx coverage-md || true
           node -e "
           const fs = require('fs');
           const t = JSON.parse(fs.readFileSync('coverage/coverage-summary.json','utf8')).total;
