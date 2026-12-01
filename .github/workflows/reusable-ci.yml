@@ -64,18 +64,11 @@ jobs:
       # CI red. stderr is left visible so a generator breakage is diagnosable in
       # the log while the step stays non-blocking; remove the `|| true` once 0.2.6
       # has propagated everywhere.
+      # The generator itself writes .github/coverage-badge.json, including the
+      # neutral handling of an istanbul "Unknown" percentage.
       - name: Generate COVERAGE.md + badge
         run: |
           npx coverage-md || true
-          node -e "
-          const fs = require('fs');
-          const t = JSON.parse(fs.readFileSync('coverage/coverage-summary.json','utf8')).total;
-          const pct = t.statements.pct;
-          const color = pct >= 90 ? 'brightgreen' : pct >= 75 ? 'green' : pct >= 50 ? 'yellow' : 'red';
-          const badge = { schemaVersion: 1, label: 'coverage', message: pct+'%', color, namedLogo: 'vitest' };
-          fs.mkdirSync('.github', { recursive: true });
-          fs.writeFileSync('.github/coverage-badge.json', JSON.stringify(badge));
-          "
 
       - name: Record version
         id: version
