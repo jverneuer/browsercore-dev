@@ -11,6 +11,17 @@
 import { z } from "zod";
 
 /**
+ * Istanbul reports `pct` as this string when a metric has zero trackable items.
+ *
+ * The value is the literal istanbul emits; treating it as data rather than
+ * coercing it to 0 keeps "no items to measure" distinct from "measured and
+ * uncovered".
+ *
+ * @since 0.2.6
+ */
+const UNKNOWN_PCT = "Unknown";
+
+/**
  * Schema for a single metric's totals (statements, branches, functions, lines).
  *
  * @since 0.3.0
@@ -20,8 +31,8 @@ const metricTotalsSchema = z.object({
     total: z.number(),
     /** Number of items that were covered. */
     covered: z.number(),
-    /** Coverage percentage (0–100). */
-    pct: z.number(),
+    /** Coverage percentage (0–100), or {@link UNKNOWN_PCT} when total is 0. */
+    pct: z.union([z.number(), z.literal(UNKNOWN_PCT)]),
 });
 
 /**
@@ -109,18 +120,25 @@ export const METRICS: Metric[] = [
 /**
  * Render a single metric as a human-readable string.
  *
+ * A zero-total metric has no percentage to report, so its cell reads `n/a`
+ * instead of inventing a score.
+ *
  * @param m The metric totals to render.
- * @returns A string like `"85% (17/20)"`.
+ * @returns A string like `"85% (17/20)"`, or `"n/a (0/0)"` when `pct` is
+ * {@link UNKNOWN_PCT}.
  *
  * @example
  * ```ts
  * renderMetric({ total: 20, covered: 17, pct: 85 });
  * // => "85% (17/20)"
+ * renderMetric({ total: 0, covered: 0, pct: "Unknown" });
+ * // => "n/a (0/0)"
  * ```
  *
  * @since 0.1.0
  */
-export const renderMetric = (m: MetricTotals): string => `${m.pct}% (${m.covered}/${m.total})`;
+export const renderMetric = (m: MetricTotals): string =>
+    m.pct === UNKNOWN_PCT ? `n/a (${m.covered}/${m.total})` : `${m.pct}% (${m.covered}/${m.total})`;
 
 /**
  * Map a coverage percentage to a badge color.
@@ -131,7 +149,10 @@ export const renderMetric = (m: MetricTotals): string => `${m.pct}% (${m.covered
  * - `≥ 50%` → `yellow`
  * - `< 50%` → `red`
  *
- * @param pct Coverage percentage (0–100).
+ * An unknown percentage is neutral (`lightgrey`): there is nothing to grade,
+ * and a grey badge must not read as a failure.
+ *
+ * @param pct Coverage percentage (0–100), or {@link UNKNOWN_PCT}.
  * @returns The Shields.io color name.
  *
  * @example
@@ -139,12 +160,21 @@ export const renderMetric = (m: MetricTotals): string => `${m.pct}% (${m.covered
  * badgeColor(95); // => "brightgreen"
  * badgeColor(60); // => "yellow"
  * badgeColor(30); // => "red"
+ * badgeColor("Unknown"); // => "lightgrey"
  * ```
  *
  * @since 0.1.0
  */
-export const badgeColor = (pct: number): string =>
-    pct >= 90 ? "brightgreen" : pct >= 75 ? "green" : pct >= 50 ? "yellow" : "red";
+export const badgeColor = (pct: MetricTotals["pct"]): string =>
+    pct === UNKNOWN_PCT
+        ? "lightgrey"
+        : pct >= 90
+          ? "brightgreen"
+          : pct >= 75
+            ? "green"
+            : pct >= 50
+              ? "yellow"
+              : "red";
 
 /**
  * Render a full coverage report as a Markdown string.
@@ -204,24 +234,27 @@ export const renderCoverageMarkdown = (
  * The returned object can be written to a JSON file and served as a badge
  * endpoint, or consumed directly by Shields.io's endpoint badge format.
  *
- * @param statementsPct The statements coverage percentage (0–100).
+ * @param statementsPct The statements coverage percentage (0–100), or
+ * {@link UNKNOWN_PCT} when there are no trackable statements.
  * @returns A badge object with `schemaVersion`, `label`, `message`, `color`, and `namedLogo`.
  *
  * @example
  * ```ts
  * renderBadge(87);
  * // => { schemaVersion: 1, label: "coverage", message: "87%", color: "green", namedLogo: "vitest" }
+ * renderBadge("Unknown");
+ * // => { schemaVersion: 1, label: "coverage", message: "n/a", color: "lightgrey", namedLogo: "vitest" }
  * ```
  *
  * @see {@link https://shields.io/badges Shields.io badge format}
  * @since 0.1.0
  */
 export const renderBadge = (
-    statementsPct: number,
+    statementsPct: MetricTotals["pct"],
 ): { schemaVersion: number; label: string; message: string; color: string; namedLogo: string } => ({
     schemaVersion: 1,
     label: "coverage",
-    message: `${statementsPct}%`,
+    message: statementsPct === UNKNOWN_PCT ? "n/a" : `${statementsPct}%`,
     color: badgeColor(statementsPct),
     namedLogo: "vitest",
 });
