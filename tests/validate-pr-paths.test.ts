@@ -206,6 +206,13 @@ describe("classifyChangedFiles — deletions", () => {
         }
     });
 
+    it("does not exempt a PRESENT stray artifact", () => {
+        expect(withDeletions(["browsercore-crypto-0.1.5.tgz"], [])).toEqual({
+            kind: "published-code",
+            offending: ["browsercore-crypto-0.1.5.tgz"],
+        });
+    });
+
     it("does not exempt an editor dropping outside the root", () => {
         expect(withDeletions(["lib/notes.txt~"], ["lib/notes.txt~"])).toEqual({
             kind: "published-code",
