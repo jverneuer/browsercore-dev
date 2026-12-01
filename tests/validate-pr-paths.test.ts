@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
+    checkoutBranchMessage,
     classifyChangedFiles,
     classifyNpmViewFailure,
     evaluateVersion,
@@ -685,5 +686,23 @@ describe("evaluateVersion — docs-only baseline is the merge-base", () => {
         });
         expect(decision.status).toBe("warn");
         expect(decision.message).toContain("non-semver");
+    });
+});
+
+describe("checkoutBranchMessage — HEAD must match --branch", () => {
+    it("passes when HEAD is the requested branch", () => {
+        expect(checkoutBranchMessage("feat/my-branch", "feat/my-branch")).toBe(null);
+    });
+
+    it("names both branches when HEAD differs from --branch", () => {
+        expect(checkoutBranchMessage("fix/other-branch", "feat/my-branch")).toBe(
+            "checkout is on fix/other-branch, expected feat/my-branch",
+        );
+    });
+
+    it("reports a detached HEAD as HEAD", () => {
+        expect(checkoutBranchMessage("HEAD", "feat/my-branch")).toBe(
+            "checkout is on HEAD, expected feat/my-branch",
+        );
     });
 });

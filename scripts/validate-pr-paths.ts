@@ -398,3 +398,17 @@ export function evaluateVersion(input: VersionEvaluationInput): VersionDecision 
     }
     return { status: "pass", message: `${pkgName}@${localVersion} is bumped above npm ${npmVersion}` };
 }
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Checkout assertion — the changed-file boundary diffs HEAD
+// ═══════════════════════════════════════════════════════════════════════════
+
+/**
+ * The refusal message for a checkout that is not on the requested branch, or
+ * null when HEAD matches. `--branch` names what the caller believes is
+ * checked out, but the diff is taken from HEAD, so a mismatch would report
+ * one branch's name while validating another branch's changes.
+ */
+export function checkoutBranchMessage(headBranch: string, expectedBranch: string): string | null {
+    return headBranch === expectedBranch ? null : `checkout is on ${headBranch}, expected ${expectedBranch}`;
+}

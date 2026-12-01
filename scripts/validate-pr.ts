@@ -29,9 +29,15 @@
  *   3. Working tree is clean (no uncommitted changes)
  *   4. Branch name matches the conventional prefix pattern
  *   5. No stray local branches (warning, not a failure)
+ *   6. The checkout at --repo is actually on --branch; the changed-file
+ *      boundary diffs HEAD, so validating anything else would check the
+ *      wrong branch's changes under the requested branch's name
  *
  * Usage:
  *   npx tsx scripts/validate-pr.ts --repo ../browsercore-crypto --branch feat/my-branch
+ *
+ * The checkout at --repo must currently be on --branch — its HEAD is what
+ * gets diffed and validated.
  *
  * Exit codes: 0 = safe to open PR, 1 = validation failed.
  */
@@ -39,7 +45,7 @@
 import { execFile, type ExecException, type ExecFileOptionsWithStringEncoding } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { resolve as resolvePath } from "node:path";
-import { classifyChangedFiles, evaluateVersion, parseNpmViewVersion, classifyNpmViewFailure, splitDiffPaths, type NpmViewResult, type PathClassification, type VersionDecision } from "./validate-pr-paths.js";
+import { checkoutBranchMessage, classifyChangedFiles, evaluateVersion, parseNpmViewVersion, classifyNpmViewFailure, splitDiffPaths, type NpmViewResult, type PathClassification, type VersionDecision } from "./validate-pr-paths.js";
 
 const NPM_TIMEOUT_MS = 30_000;
 
@@ -47,7 +53,7 @@ const NPM_TIMEOUT_MS = 30_000;
 // Result model — discriminated union, one status per check (standard §6)
 // ═══════════════════════════════════════════════════════════════════════════
 
-type CheckKind = "version" | "dependency" | "worktree" | "branch-name" | "stray-branches";
+type CheckKind = "version" | "dependency" | "worktree" | "branch-name" | "branch-checkout" | "stray-branches";
 
 interface CheckResult {
     readonly kind: CheckKind;
@@ -425,6 +431,22 @@ async function checkStrayBranches(repoPath: string, currentBranch: string): Prom
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
+// Check 6 — the checkout is on the named branch
+// ═══════════════════════════════════════════════════════════════════════════
+
+async function checkCheckoutBranch(repoPath: string, branch: string): Promise<CheckResult> {
+    const head = await runGit(repoPath, ["rev-parse", "--abbrev-ref", "HEAD"]);
+    if (!head.ok) {
+        return warn("branch-checkout", "Could not resolve HEAD; verify the checkout is on the requested branch manually");
+    }
+    const mismatch = checkoutBranchMessage(head.stdout.trim(), branch);
+    if (mismatch === null) {
+        return pass("branch-checkout", `Checkout is on '${branch}'`);
+    }
+    return fail("branch-checkout", mismatch);
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
 // Orchestration — run all checks in parallel (npm calls are the slow path)
 // ═══════════════════════════════════════════════════════════════════════════
 
@@ -438,13 +460,14 @@ async function runAllChecks(
     // Pure synchronous check — there is nothing to await, so it stays out of
     // the npm/git fan-out.
     const branchName = checkBranchName(branch);
-    const [version, deps, worktree, stray] = await Promise.all([
+    const [version, deps, worktree, checkout, stray] = await Promise.all([
         checkVersionBump(pkg, changedFiles, mergeBaseVersion),
         checkDependencies(pkg),
         checkWorktreeClean(repoPath),
+        checkCheckoutBranch(repoPath, branch),
         checkStrayBranches(repoPath, branch),
     ]);
-    return [...version, ...deps, worktree, branchName, stray];
+    return [...version, ...deps, worktree, branchName, checkout, stray];
 }
 
 function report(results: readonly CheckResult[]): number {
@@ -499,7 +522,11 @@ function parseArgs(argv: readonly string[]): ParsedArgs {
 async function main(): Promise<void> {
     const parsed = parseArgs(process.argv.slice(2));
     if ("error" in parsed) {
-        console.error(`Usage: npx tsx scripts/validate-pr.ts --repo <path> --branch <branch>\n  ${parsed.error}`);
+        console.error(
+            `Usage: npx tsx scripts/validate-pr.ts --repo <path> --branch <branch>\n`
+            + `  The checkout at <path> must be on <branch>; its HEAD is what gets validated.\n`
+            + `  ${parsed.error}`,
+        );
         process.exit(1);
     }
 
