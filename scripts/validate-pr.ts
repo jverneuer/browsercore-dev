@@ -418,6 +418,10 @@ async function checkOpenPrVersions(
     const openPullRequests: readonly OpenPullRequestVersion[] = fetched
         .filter((entry): entry is { readonly number: number; readonly version: string } => entry.version !== null)
         .map((entry) => ({ number: entry.number, version: entry.version }));
+    const unreadablePullRequests: readonly number[] = fetched
+        .filter((entry) => entry.version === null)
+        .map((entry) => entry.number)
+        .sort((a, b) => a - b);
 
     return {
         kind: "version-conflict",
@@ -427,6 +431,7 @@ async function checkOpenPrVersions(
             baseVersion: mergeBaseVersion,
             classification,
             openPullRequests,
+            unreadablePullRequests,
         }),
     };
 }

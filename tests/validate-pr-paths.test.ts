@@ -808,6 +808,51 @@ describe("evaluateOpenPrVersions — stacked releases publish in ascending order
         });
     });
 
+    it("fails closed when an open PR's version cannot be read", () => {
+        expect(evaluateOpenPrVersions({
+            pkgName: "@browsercore/crawlee",
+            localVersion: "0.2.8",
+            baseVersion: "0.2.6",
+            classification: published,
+            openPullRequests: [],
+            unreadablePullRequests: [9],
+        })).toEqual({
+            status: "fail",
+            message:
+                "@browsercore/crawlee: could not read the package.json version of open PR(s) #9;"
+                + " refusing to validate the stacked-release order"
+                + " (an unread lower PR could publish first and wedge this branch)",
+        });
+    });
+
+    it("names every unreadable PR, sorted by number", () => {
+        const decision = evaluateOpenPrVersions({
+            pkgName: "@browsercore/crawlee",
+            localVersion: "0.2.8",
+            baseVersion: "0.2.6",
+            classification: published,
+            openPullRequests: [{ number: 3, version: "0.2.7" }],
+            unreadablePullRequests: [14, 9],
+        });
+        expect(decision.status).toBe("fail");
+        expect(decision.message).toContain("#9, #14");
+    });
+
+    it("does not fail a docs-only branch for an unreadable PR", () => {
+        const decision = evaluateOpenPrVersions({
+            pkgName: "@browsercore/crawlee",
+            localVersion: "0.2.6",
+            baseVersion: "0.2.6",
+            classification: docsOnly,
+            openPullRequests: [],
+            unreadablePullRequests: [9],
+        });
+        expect(decision).toEqual({
+            status: "pass",
+            message: "@browsercore/crawlee: docs/tests/CI-only change claims no release version",
+        });
+    });
+
     it("warns and skips when the merge-base version is unavailable", () => {
         expect(evaluateOpenPrVersions({
             pkgName: "@browsercore/crawlee",

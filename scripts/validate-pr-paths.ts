@@ -430,6 +430,8 @@ export interface OpenPrVersionEvaluationInput {
     readonly baseVersion: string | null;
     readonly classification: PathClassification;
     readonly openPullRequests: readonly OpenPullRequestVersion[];
+    /** Open PRs whose package.json version could not be read. */
+    readonly unreadablePullRequests?: readonly number[];
 }
 
 /**
@@ -443,11 +445,25 @@ export interface OpenPrVersionEvaluationInput {
  * ignored; a docs/tests/CI-only branch never enters the comparison.
  */
 export function evaluateOpenPrVersions(input: OpenPrVersionEvaluationInput): VersionDecision {
-    const { pkgName, localVersion, baseVersion, classification, openPullRequests } = input;
+    const { pkgName, localVersion, baseVersion, classification, openPullRequests, unreadablePullRequests } = input;
 
     if (classification.kind === "docs-tests-ci-only") {
         return { status: "pass", message: `${pkgName}: docs/tests/CI-only change claims no release version` };
     }
+
+    // FAIL CLOSED: an unread PR could be the lower, unpublished one this branch
+    // would publish ahead of. Reading nothing is not proof that no conflict
+    // exists, and a warning here would let the higher branch wedge it.
+    if (unreadablePullRequests !== undefined && unreadablePullRequests.length > 0) {
+        const listed = [...unreadablePullRequests].sort((a, b) => a - b).map((n) => `#${n}`).join(", ");
+        return {
+            status: "fail",
+            message:
+                `${pkgName}: could not read the package.json version of open PR(s) ${listed};`
+                + ` refusing to validate the stacked-release order (an unread lower PR could publish first and wedge this branch)`,
+        };
+    }
+
     if (baseVersion === null) {
         return {
             status: "warn",
