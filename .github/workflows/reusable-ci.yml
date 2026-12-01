@@ -55,6 +55,9 @@ jobs:
           console.log('Coverage OK — statements '+s+'%, branches '+b+'%, functions '+f+'%, lines '+l+'% >= '+min+'%');
           "
 
+      # The bin imports ../dist/coverage-md.js, so the build must precede it.
+      - run: npm run build
+
       # The mask stays until every caller repo installs @browsercore/dev >= 0.2.6:
       # a repo pinned to an older dev runs the previous generator, which rejects
       # summaries with a zero-total metric, and an unmasked failure would turn its
@@ -73,8 +76,6 @@ jobs:
           fs.mkdirSync('.github', { recursive: true });
           fs.writeFileSync('.github/coverage-badge.json', JSON.stringify(badge));
           "
-
-      - run: npm run build
 
       - name: Record version
         id: version
