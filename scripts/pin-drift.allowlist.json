@@ -1,0 +1,9 @@
+[
+    {
+        "package": "@browsercore/fetch",
+        "dependency": "@browsercore/compression",
+        "declared": "0.2.3",
+        "reason": "compression 0.2.4 is types-only; the runtime exports are identical, so fetch moves with its next release",
+        "issue": "jverneuer/browsercore-dev#75"
+    }
+]

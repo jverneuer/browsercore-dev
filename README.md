@@ -87,6 +87,18 @@ A metric with no trackable items â€” istanbul reports its `pct` as `"Unknown"` â
 | `npm test` | `vitest run` |
 | `npm run build` | `tsc -p tsconfig.build.json` |
 
+### pin-drift
+
+Read-only registry check for the polyrepo: for every family package in `workspace/graph.json`, read the PUBLISHED manifest, resolve each `@browsercore/*` range against npm, and print every dependency that does not resolve to `latest`.
+
+```sh
+npx tsx scripts/pin-drift.ts                # runtime + devDependencies
+npx tsx scripts/pin-drift.ts --runtime-only # ignore devDependencies
+npx tsx scripts/pin-drift.ts --json         # machine-readable rows
+```
+
+Exit codes: `0` = no unallowlisted drift, `1` = a row is not covered by `scripts/pin-drift.allowlist.json` (or an entry is stale), `2` = the registry could not be read (never a silent pass). The allowlist holds the accepted exceptions; an entry whose `declared` range no longer matches the published manifest is reported as stale and fails the check.
+
 ## Coverage report
 
 To produce a coverage report:

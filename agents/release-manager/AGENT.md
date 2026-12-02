@@ -82,6 +82,9 @@ After each layer (and at the end of the cascade), record what was released,
 what failed, and what patterns were learned in the memory DB via the
 `scripts/memory-*.ts` utilities, so the next session can resume the cascade.
 
+After the last publish of a train run `npx tsx scripts/pin-drift.ts`; a train is not closed while it lists a row without an allowlist entry.
+Dispatch the pin bumps it lists before recording the cascade as complete.
+
 ## Critical Rules
 
 - **DAG order is law** — Layer 0 → 5, never out of order, never skipping a layer
