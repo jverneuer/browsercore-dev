@@ -490,3 +490,47 @@ export function evaluateOpenPrVersions(input: OpenPrVersionEvaluationInput): Ver
     }
     return { status: "pass", message: `${pkgName}: no open PR of this repository holds the same or a lower version` };
 }
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Stacked-release order — reading another PR's version
+// ═══════════════════════════════════════════════════════════════════════════
+
+/** What `gh pr list` reports about an open PR's head, trimmed to what the lookup needs. */
+export interface PullRequestSource {
+    readonly isCrossRepository: boolean;
+    /** Owner login of the head repository (a fork), or null when GitHub reports none. */
+    readonly headOwner: string | null;
+    /** Name of the head repository (a fork), or null when GitHub reports none. */
+    readonly headRepo: string | null;
+    readonly headRefName: string;
+    /** The head commit sha when reported; the preferred ref for a fork. */
+    readonly headRefOid: string | null;
+}
+
+/**
+ * Where a PR's package.json lives: `"owner/repo"` and the ref to read it at.
+ *
+ * A PR from a fork keeps its branch in the fork, so the base repository has
+ * nothing under the head branch name; the fork is read at the exact head
+ * commit instead. A fork whose repository GitHub does not name cannot be
+ * read at all.
+ */
+export function packageJsonLookup(baseSlug: string, pr: PullRequestSource): { readonly slug: string; readonly ref: string } | null {
+    if (pr.isCrossRepository) {
+        if (pr.headOwner === null || pr.headRepo === null) {
+            return null;
+        }
+        return { slug: `${pr.headOwner}/${pr.headRepo}`, ref: pr.headRefOid ?? pr.headRefName };
+    }
+    return { slug: baseSlug, ref: pr.headRefName };
+}
+
+/**
+ * Whether an open PR whose version could not be read can still change the
+ * release order. One that changes no published code cannot: it never
+ * publishes, so it is neither stacked above nor below this branch. Anything
+ * else blocks — reading nothing is not proof that no conflict exists.
+ */
+export function unreadablePullRequestBlocksRelease(files: readonly string[], deleted: readonly string[] = []): boolean {
+    return classifyChangedFiles(files, deleted).kind === "published-code";
+}

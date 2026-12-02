@@ -5,9 +5,12 @@ import {
     classifyNpmViewFailure,
     evaluateOpenPrVersions,
     evaluateVersion,
+    packageJsonLookup,
     parseNpmViewVersion,
     splitDiffPaths,
+    unreadablePullRequestBlocksRelease,
     type NpmViewResult,
+    type PullRequestSource,
     type PathClassification,
     type VersionEvaluationInput,
 } from "../scripts/validate-pr-paths.js";
@@ -864,5 +867,55 @@ describe("evaluateOpenPrVersions — stacked releases publish in ascending order
             status: "warn",
             message: "@browsercore/crawlee: could not read the merge-base version; skipped the stacked-release check",
         });
+    });
+});
+
+describe("packageJsonLookup — where an open PR's package.json lives", () => {
+    const fork: PullRequestSource = {
+        isCrossRepository: true,
+        headOwner: "iyazici00",
+        headRepo: "browsersmith",
+        headRefName: "docs/fix-abort-error-table",
+        headRefOid: "aa5406dc093ee7e07b3ff4e39f7f1f9e0b18d03f",
+    };
+
+    it("reads a fork PR in the fork, at the head commit (the branch does not exist in the base repository)", () => {
+        expect(packageJsonLookup("jverneuer/browsersmith", fork)).toEqual({
+            slug: "iyazici00/browsersmith",
+            ref: "aa5406dc093ee7e07b3ff4e39f7f1f9e0b18d03f",
+        });
+    });
+
+    it("falls back to the branch name for a fork PR without a head sha", () => {
+        expect(packageJsonLookup("jverneuer/browsersmith", { ...fork, headRefOid: null })).toEqual({
+            slug: "iyazici00/browsersmith",
+            ref: "docs/fix-abort-error-table",
+        });
+    });
+
+    it("cannot read a fork PR whose repository GitHub does not name", () => {
+        expect(packageJsonLookup("jverneuer/browsersmith", { ...fork, headOwner: null })).toBeNull();
+        expect(packageJsonLookup("jverneuer/browsersmith", { ...fork, headRepo: null })).toBeNull();
+    });
+
+    it("reads a branch of the base repository there, under the branch name", () => {
+        expect(packageJsonLookup("jverneuer/browsercore-tls", { ...fork, isCrossRepository: false, headRefName: "fix/tls12-cbc" })).toEqual({
+            slug: "jverneuer/browsercore-tls",
+            ref: "fix/tls12-cbc",
+        });
+    });
+});
+
+describe("unreadablePullRequestBlocksRelease — only a PR that can publish can block", () => {
+    it("does not block for a docs/tests/CI-only pull request", () => {
+        expect(unreadablePullRequestBlocksRelease(["docs/wiki/articles/error-handling.md"])).toBe(false);
+        expect(unreadablePullRequestBlocksRelease(["README.md", "tests/validate-pr-paths.test.ts", ".github/workflows/build.yml"])).toBe(false);
+    });
+
+    it("blocks for any change to published code, including a deletion", () => {
+        expect(unreadablePullRequestBlocksRelease(["src/index.ts"])).toBe(true);
+        expect(unreadablePullRequestBlocksRelease(["package.json"])).toBe(true);
+        expect(unreadablePullRequestBlocksRelease(["src/index.ts"], ["src/index.ts"])).toBe(true);
+        expect(unreadablePullRequestBlocksRelease(["docs/a.md", "src/index.ts"])).toBe(true);
     });
 });
