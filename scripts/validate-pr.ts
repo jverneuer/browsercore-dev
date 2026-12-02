@@ -35,7 +35,9 @@
  *   7. No other OPEN PR of the same repository declares this branch's version
  *      or a lower one — stacked releases merge in ascending order, or the
  *      lower branch can never publish (skipped with a warning when gh cannot
- *      answer)
+ *      answer). A PR from a fork is read in its own repository at its head
+ *      commit; a PR whose version still cannot be read blocks unless it
+ *      changes no published code, in which case it cannot publish at all
  *
  * Usage:
  *   npx tsx scripts/validate-pr.ts --repo ../browsercore-crypto --branch feat/my-branch
@@ -49,7 +51,8 @@
 import { execFile, type ExecException, type ExecFileOptionsWithStringEncoding } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { resolve as resolvePath } from "node:path";
-import { checkoutBranchMessage, classifyChangedFiles, evaluateOpenPrVersions, evaluateVersion, parseNpmViewVersion, classifyNpmViewFailure, splitDiffPaths, type NpmViewResult, type OpenPullRequestVersion, type PathClassification, type VersionDecision } from "./validate-pr-paths.js";
+import { checkoutBranchMessage, classifyChangedFiles, evaluateOpenPrVersions, evaluateVersion, parseNpmViewVersion, parsePullRequestChangedFiles, classifyNpmViewFailure, packageJsonLookup, splitDiffPaths, unreadablePullRequestBlocksRelease,
+    type NpmViewResult, type OpenPullRequestVersion, type PullRequestChangedFile, type PullRequestSource, type PathClassification, type VersionDecision } from "./validate-pr-paths.js";
 
 const NPM_TIMEOUT_MS = 30_000;
 
@@ -180,8 +183,7 @@ async function runGit(repoPath: string, args: readonly string[]): Promise<GitRes
 // Open-PR lister — gh is best-effort; when it cannot answer the check warns
 // ═══════════════════════════════════════════════════════════════════════════
 
-interface OpenPullRequestRef {
-    readonly headRefName: string;
+interface OpenPullRequestRef extends PullRequestSource {
     readonly number: number;
 }
 
@@ -203,7 +205,7 @@ async function githubSlug(repoPath: string): Promise<string | null> {
 async function listOpenPullRequests(repoPath: string): Promise<readonly OpenPullRequestRef[] | null> {
     const { error, stdout } = await execCommand(
         "gh",
-        ["pr", "list", "--state", "open", "--json", "headRefName,number"],
+        ["pr", "list", "--state", "open", "--json", "headRefName,headRefOid,number,isCrossRepository,headRepositoryOwner,headRepository"],
         { cwd: repoPath, encoding: "utf8", timeout: NPM_TIMEOUT_MS },
     );
     if (error !== null) { return null; }
@@ -219,21 +221,51 @@ async function listOpenPullRequests(repoPath: string): Promise<readonly OpenPull
     for (const entry of entries) {
         if (typeof entry !== "object" || entry === null) { return null; }
         const obj = entry as Record<string, unknown>;
-        if (typeof obj["headRefName"] !== "string" || typeof obj["number"] !== "number") { return null; }
-        result.push({ headRefName: obj["headRefName"], number: obj["number"] });
+        if (typeof obj["headRefName"] !== "string" || typeof obj["number"] !== "number" || typeof obj["isCrossRepository"] !== "boolean") { return null; }
+        const owner = obj["headRepositoryOwner"];
+        const repo = obj["headRepository"];
+        const ownerLogin = typeof owner === "object" && owner !== null ? (owner as Record<string, unknown>)["login"] : undefined;
+        const repoName = typeof repo === "object" && repo !== null ? (repo as Record<string, unknown>)["name"] : undefined;
+        const headRefOid = obj["headRefOid"];
+        result.push({
+            headRefName: obj["headRefName"],
+            headRefOid: typeof headRefOid === "string" ? headRefOid : null,
+            isCrossRepository: obj["isCrossRepository"],
+            headOwner: typeof ownerLogin === "string" ? ownerLogin : null,
+            headRepo: typeof repoName === "string" ? repoName : null,
+            number: obj["number"],
+        });
     }
     return result;
 }
 
-/** The package.json version on a PR head branch, or null when unreadable. */
-async function fetchPackageVersionFromPullRequest(repoPath: string, headRefName: string): Promise<string | null> {
-    const slug = await githubSlug(repoPath);
-    if (slug === null) { return null; }
+/**
+ * The files an open PR changes, or null when gh cannot answer or its answer
+ * does not parse (the caller treats null as "blocks").
+ */
+async function fetchPullRequestChangedFiles(repoPath: string, number: number): Promise<readonly PullRequestChangedFile[] | null> {
+    const { error, stdout } = await execCommand(
+        "gh",
+        ["pr", "view", String(number), "--json", "files"],
+        { cwd: repoPath, encoding: "utf8", timeout: NPM_TIMEOUT_MS },
+    );
+    if (error !== null) { return null; }
+    return parsePullRequestChangedFiles(stdout);
+}
+
+/**
+ * The package.json version of an open PR, or null when unreadable. Read where
+ * the PR's head lives ({@link packageJsonLookup}): the base repository for a
+ * branch of this repository, the fork at the head commit for a fork PR.
+ */
+async function fetchPackageVersionFromPullRequest(repoPath: string, baseSlug: string, pr: PullRequestSource): Promise<string | null> {
+    const where = packageJsonLookup(baseSlug, pr);
+    if (where === null) { return null; }
     const { error, stdout } = await execCommand(
         "gh",
         [
             "api",
-            `repos/${slug}/contents/package.json?ref=${encodeURIComponent(headRefName)}`,
+            `repos/${where.slug}/contents/package.json?ref=${encodeURIComponent(where.ref)}`,
             "--header",
             "Accept: application/vnd.github.raw",
         ],
@@ -409,31 +441,44 @@ async function checkOpenPrVersions(
     // Only other branches can conflict — the branch being validated is
     // expected to appear once it has a PR of its own.
     const others = listed.filter((pr) => pr.headRefName !== branch);
-    const fetched: readonly { readonly number: number; readonly version: string | null }[] = await Promise.all(
-        others.map(async (pr) => ({
-            number: pr.number,
-            version: await fetchPackageVersionFromPullRequest(repoPath, pr.headRefName),
-        })),
-    );
+    const baseSlug = await githubSlug(repoPath);
+    const fetched: readonly { readonly number: number; readonly version: string | null }[] = baseSlug === null
+        ? others.map((pr) => ({ number: pr.number, version: null }))
+        : await Promise.all(
+            others.map(async (pr) => ({
+                number: pr.number,
+                version: await fetchPackageVersionFromPullRequest(repoPath, baseSlug, pr),
+            })),
+        );
+    // An unreadable PR that changes no published code never publishes, so it
+    // cannot be stacked above or below this branch; only the rest block.
+    const unreadable = fetched.filter((candidate) => candidate.version === null);
+    const changedFiles = await Promise.all(unreadable.map((entry) => fetchPullRequestChangedFiles(repoPath, entry.number)));
+    const exempt: number[] = [];
+    const blocking: number[] = [];
+    unreadable.forEach((entry, index) => {
+        const changed = changedFiles[index];
+        if (changed !== undefined && changed !== null && !unreadablePullRequestBlocksRelease(changed)) {
+            exempt.push(entry.number);
+        } else {
+            blocking.push(entry.number);
+        }
+    });
     const openPullRequests: readonly OpenPullRequestVersion[] = fetched
         .filter((entry): entry is { readonly number: number; readonly version: string } => entry.version !== null)
         .map((entry) => ({ number: entry.number, version: entry.version }));
-    const unreadablePullRequests: readonly number[] = fetched
-        .filter((entry) => entry.version === null)
-        .map((entry) => entry.number)
-        .sort((a, b) => a - b);
-
-    return {
-        kind: "version-conflict",
-        ...evaluateOpenPrVersions({
-            pkgName: pkg.name,
-            localVersion: pkg.version,
-            baseVersion: mergeBaseVersion,
-            classification,
-            openPullRequests,
-            unreadablePullRequests,
-        }),
-    };
+    const decision = evaluateOpenPrVersions({
+        pkgName: pkg.name,
+        localVersion: pkg.version,
+        baseVersion: mergeBaseVersion,
+        classification,
+        openPullRequests,
+        unreadablePullRequests: blocking.sort((a, b) => a - b),
+    });
+    const exemptNote = exempt.length === 0
+        ? ""
+        : ` (open PR(s) ${[...exempt].sort((a, b) => a - b).map((n) => `#${n}`).join(", ")} change no published code; their versions could not be read and cannot affect the release order)`;
+    return { kind: "version-conflict", ...decision, message: `${decision.message}${exemptNote}` };
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

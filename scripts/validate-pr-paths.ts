@@ -490,3 +490,101 @@ export function evaluateOpenPrVersions(input: OpenPrVersionEvaluationInput): Ver
     }
     return { status: "pass", message: `${pkgName}: no open PR of this repository holds the same or a lower version` };
 }
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Stacked-release order — reading another PR's version
+// ═══════════════════════════════════════════════════════════════════════════
+
+/** What `gh pr list` reports about an open PR's head, trimmed to what the lookup needs. */
+export interface PullRequestSource {
+    readonly isCrossRepository: boolean;
+    /** Owner login of the head repository (a fork), or null when GitHub reports none. */
+    readonly headOwner: string | null;
+    /** Name of the head repository (a fork), or null when GitHub reports none. */
+    readonly headRepo: string | null;
+    readonly headRefName: string;
+    /** The head commit sha when reported; the preferred ref for a fork. */
+    readonly headRefOid: string | null;
+}
+
+/**
+ * Where a PR's package.json lives: `"owner/repo"` and the ref to read it at.
+ *
+ * A PR from a fork keeps its branch in the fork, so the base repository has
+ * nothing under the head branch name; the fork is read at the exact head
+ * commit instead. A fork whose repository GitHub does not name cannot be
+ * read at all.
+ */
+export function packageJsonLookup(baseSlug: string, pr: PullRequestSource): { readonly slug: string; readonly ref: string } | null {
+    if (pr.isCrossRepository) {
+        if (pr.headOwner === null || pr.headRepo === null) {
+            return null;
+        }
+        return { slug: `${pr.headOwner}/${pr.headRepo}`, ref: pr.headRefOid ?? pr.headRefName };
+    }
+    return { slug: baseSlug, ref: pr.headRefName };
+}
+
+/** One entry of the file list `gh pr view <number> --json files` prints. */
+export interface PullRequestChangedFile {
+    /**
+     * The path as GitHub reports it. For a rename or a copy that is the NEW
+     * path only — GitHub's pull-request file list carries no previous path.
+     */
+    readonly path: string;
+    /** GitHub's `changeType`: ADDED, COPIED, DELETED, MODIFIED, RENAMED or CHANGED. */
+    readonly changeType: string;
+}
+
+/**
+ * The changed files in the stdout of `gh pr view <number> --json files`, or
+ * null when that is not a list of `{ path, changeType }` entries.
+ */
+export function parsePullRequestChangedFiles(stdout: string): readonly PullRequestChangedFile[] | null {
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(stdout);
+    } catch {
+        return null;
+    }
+    if (typeof parsed !== "object" || parsed === null) { return null; }
+    const entries = (parsed as Record<string, unknown>)["files"];
+    if (!Array.isArray(entries)) { return null; }
+    const changes: PullRequestChangedFile[] = [];
+    for (const entry of entries) {
+        if (typeof entry !== "object" || entry === null) { return null; }
+        const record = entry as Record<string, unknown>;
+        const path = record["path"];
+        const changeType = record["changeType"];
+        if (typeof path !== "string" || typeof changeType !== "string") { return null; }
+        changes.push({ path, changeType });
+    }
+    return changes;
+}
+
+/**
+ * Whether an open PR whose version could not be read can still change the
+ * release order. One that changes no published code cannot: it never
+ * publishes, so it is neither stacked above nor below this branch. Anything
+ * else blocks — reading nothing is not proof that no conflict exists.
+ *
+ * The exemption needs every entry to be one GitHub reports in full: ADDED,
+ * MODIFIED or DELETED. A RENAMED or COPIED entry names only its new path (a
+ * rename out of src/ into docs/ would read as documentation), a CHANGED entry
+ * says nothing about contents, and an unknown change type is no promise —
+ * each of them blocks, whatever the path looks like.
+ */
+export function unreadablePullRequestBlocksRelease(changes: readonly PullRequestChangedFile[]): boolean {
+    const files: string[] = [];
+    const deleted: string[] = [];
+    for (const change of changes) {
+        if (change.changeType === "DELETED") {
+            files.push(change.path);
+            deleted.push(change.path);
+            continue;
+        }
+        if (change.changeType !== "ADDED" && change.changeType !== "MODIFIED") { return true; }
+        files.push(change.path);
+    }
+    return classifyChangedFiles(files, deleted).kind === "published-code";
+}

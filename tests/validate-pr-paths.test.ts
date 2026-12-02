@@ -5,9 +5,14 @@ import {
     classifyNpmViewFailure,
     evaluateOpenPrVersions,
     evaluateVersion,
+    packageJsonLookup,
     parseNpmViewVersion,
+    parsePullRequestChangedFiles,
     splitDiffPaths,
+    unreadablePullRequestBlocksRelease,
     type NpmViewResult,
+    type PullRequestChangedFile,
+    type PullRequestSource,
     type PathClassification,
     type VersionEvaluationInput,
 } from "../scripts/validate-pr-paths.js";
@@ -864,5 +869,103 @@ describe("evaluateOpenPrVersions — stacked releases publish in ascending order
             status: "warn",
             message: "@browsercore/crawlee: could not read the merge-base version; skipped the stacked-release check",
         });
+    });
+});
+
+describe("packageJsonLookup — where an open PR's package.json lives", () => {
+    const fork: PullRequestSource = {
+        isCrossRepository: true,
+        headOwner: "iyazici00",
+        headRepo: "browsersmith",
+        headRefName: "docs/fix-abort-error-table",
+        headRefOid: "aa5406dc093ee7e07b3ff4e39f7f1f9e0b18d03f",
+    };
+
+    it("reads a fork PR in the fork, at the head commit (the branch does not exist in the base repository)", () => {
+        expect(packageJsonLookup("jverneuer/browsersmith", fork)).toEqual({
+            slug: "iyazici00/browsersmith",
+            ref: "aa5406dc093ee7e07b3ff4e39f7f1f9e0b18d03f",
+        });
+    });
+
+    it("falls back to the branch name for a fork PR without a head sha", () => {
+        expect(packageJsonLookup("jverneuer/browsersmith", { ...fork, headRefOid: null })).toEqual({
+            slug: "iyazici00/browsersmith",
+            ref: "docs/fix-abort-error-table",
+        });
+    });
+
+    it("cannot read a fork PR whose repository GitHub does not name", () => {
+        expect(packageJsonLookup("jverneuer/browsersmith", { ...fork, headOwner: null })).toBeNull();
+        expect(packageJsonLookup("jverneuer/browsersmith", { ...fork, headRepo: null })).toBeNull();
+    });
+
+    it("reads a branch of the base repository there, under the branch name", () => {
+        expect(packageJsonLookup("jverneuer/browsercore-tls", { ...fork, isCrossRepository: false, headRefName: "fix/tls12-cbc" })).toEqual({
+            slug: "jverneuer/browsercore-tls",
+            ref: "fix/tls12-cbc",
+        });
+    });
+});
+
+describe("parsePullRequestChangedFiles — the file list `gh pr view --json files` prints", () => {
+    it("keeps the path and change type of every entry and drops the rest", () => {
+        const stdout = JSON.stringify({
+            files: [
+                { path: "docs/wiki/articles/error-handling.md", additions: 1, deletions: 1, changeType: "MODIFIED" },
+                { path: "src/old.ts", additions: 0, deletions: 12, changeType: "DELETED" },
+            ],
+        });
+        expect(parsePullRequestChangedFiles(stdout)).toEqual([
+            { path: "docs/wiki/articles/error-handling.md", changeType: "MODIFIED" },
+            { path: "src/old.ts", changeType: "DELETED" },
+        ]);
+    });
+
+    it("is null for anything that is not a list of path/changeType entries", () => {
+        expect(parsePullRequestChangedFiles("not json")).toBeNull();
+        expect(parsePullRequestChangedFiles("{}")).toBeNull();
+        expect(parsePullRequestChangedFiles(JSON.stringify({ files: "docs/a.md" }))).toBeNull();
+        expect(parsePullRequestChangedFiles(JSON.stringify({ files: [{ path: "docs/a.md" }] }))).toBeNull();
+        expect(parsePullRequestChangedFiles(JSON.stringify({ files: [{ path: 7, changeType: "ADDED" }] }))).toBeNull();
+        expect(parsePullRequestChangedFiles(JSON.stringify({ files: [{ path: "docs/a.md", changeType: 1 }] }))).toBeNull();
+        expect(parsePullRequestChangedFiles(JSON.stringify({ files: ["docs/a.md"] }))).toBeNull();
+    });
+});
+
+describe("unreadablePullRequestBlocksRelease — only a PR that can publish can block", () => {
+    const modified = (path: string): PullRequestChangedFile => ({ path, changeType: "MODIFIED" });
+    const added = (path: string): PullRequestChangedFile => ({ path, changeType: "ADDED" });
+    const deleted = (path: string): PullRequestChangedFile => ({ path, changeType: "DELETED" });
+
+    it("does not block for a docs/tests/CI-only pull request", () => {
+        expect(unreadablePullRequestBlocksRelease([modified("docs/wiki/articles/error-handling.md")])).toBe(false);
+        expect(unreadablePullRequestBlocksRelease([modified("README.md"), added("tests/validate-pr-paths.test.ts"), added(".github/workflows/build.yml")])).toBe(false);
+        expect(unreadablePullRequestBlocksRelease([deleted("docs/old.png"), deleted(".DS_Store")])).toBe(false);
+    });
+
+    it("blocks for any change to published code, including a deletion", () => {
+        expect(unreadablePullRequestBlocksRelease([modified("src/index.ts")])).toBe(true);
+        expect(unreadablePullRequestBlocksRelease([modified("package.json")])).toBe(true);
+        expect(unreadablePullRequestBlocksRelease([deleted("src/index.ts")])).toBe(true);
+        expect(unreadablePullRequestBlocksRelease([added("src/new-module.ts")])).toBe(true);
+        expect(unreadablePullRequestBlocksRelease([modified("docs/a.md"), modified("src/index.ts")])).toBe(true);
+    });
+
+    it("blocks for a rename, whatever its reported path: GitHub names only the new path", () => {
+        expect(unreadablePullRequestBlocksRelease([{ path: "docs/x.md", changeType: "RENAMED" }])).toBe(true);
+        expect(unreadablePullRequestBlocksRelease([{ path: "docs/a.md", changeType: "RENAMED" }, { path: "docs/b.md", changeType: "RENAMED" }])).toBe(true);
+    });
+
+    it("blocks for a copy, a type change, an empty list and a change type it does not know", () => {
+        expect(unreadablePullRequestBlocksRelease([{ path: "docs/copy.md", changeType: "COPIED" }])).toBe(true);
+        expect(unreadablePullRequestBlocksRelease([{ path: "docs/script", changeType: "CHANGED" }])).toBe(true);
+        expect(unreadablePullRequestBlocksRelease([])).toBe(true);
+        expect(unreadablePullRequestBlocksRelease([{ path: "docs/a.md", changeType: "UNCHANGED" }])).toBe(true);
+        expect(unreadablePullRequestBlocksRelease([{ path: "docs/a.md", changeType: "" }])).toBe(true);
+    });
+
+    it("one blocking entry is enough among exempt ones", () => {
+        expect(unreadablePullRequestBlocksRelease([modified("README.md"), { path: "tests/a.test.ts", changeType: "RENAMED" }])).toBe(true);
     });
 });
