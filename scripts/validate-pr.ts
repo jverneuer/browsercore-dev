@@ -51,8 +51,8 @@
 import { execFile, type ExecException, type ExecFileOptionsWithStringEncoding } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { resolve as resolvePath } from "node:path";
-import { checkoutBranchMessage, classifyChangedFiles, evaluateOpenPrVersions, evaluateVersion, parseNpmViewVersion, classifyNpmViewFailure, packageJsonLookup, splitDiffPaths, unreadablePullRequestBlocksRelease, type NpmViewResult, type OpenPullRequestVersion,
-    type PullRequestSource, type PathClassification, type VersionDecision } from "./validate-pr-paths.js";
+import { checkoutBranchMessage, classifyChangedFiles, evaluateOpenPrVersions, evaluateVersion, parseNpmViewVersion, parsePullRequestChangedFiles, classifyNpmViewFailure, packageJsonLookup, splitDiffPaths, unreadablePullRequestBlocksRelease,
+    type NpmViewResult, type OpenPullRequestVersion, type PullRequestChangedFile, type PullRequestSource, type PathClassification, type VersionDecision } from "./validate-pr-paths.js";
 
 const NPM_TIMEOUT_MS = 30_000;
 
@@ -240,37 +240,17 @@ async function listOpenPullRequests(repoPath: string): Promise<readonly OpenPull
 }
 
 /**
- * The paths an open PR changes, or null when gh cannot answer. Deleted and
- * renamed paths count as deletions: removing published code is a release.
+ * The files an open PR changes, or null when gh cannot answer or its answer
+ * does not parse (the caller treats null as "blocks").
  */
-async function fetchPullRequestChangedFiles(repoPath: string, number: number): Promise<{ readonly files: readonly string[]; readonly deleted: readonly string[] } | null> {
+async function fetchPullRequestChangedFiles(repoPath: string, number: number): Promise<readonly PullRequestChangedFile[] | null> {
     const { error, stdout } = await execCommand(
         "gh",
         ["pr", "view", String(number), "--json", "files"],
         { cwd: repoPath, encoding: "utf8", timeout: NPM_TIMEOUT_MS },
     );
     if (error !== null) { return null; }
-    let parsed: unknown;
-    try {
-        parsed = JSON.parse(stdout);
-    } catch {
-        return null;
-    }
-    if (typeof parsed !== "object" || parsed === null) { return null; }
-    const entries = (parsed as Record<string, unknown>)["files"];
-    if (!Array.isArray(entries)) { return null; }
-    const files: string[] = [];
-    const deleted: string[] = [];
-    for (const entry of entries) {
-        if (typeof entry !== "object" || entry === null) { return null; }
-        const record = entry as Record<string, unknown>;
-        const path = record["path"];
-        const changeType = record["changeType"];
-        if (typeof path !== "string") { return null; }
-        files.push(path);
-        if (changeType === "DELETED" || changeType === "RENAMED") { deleted.push(path); }
-    }
-    return { files, deleted };
+    return parsePullRequestChangedFiles(stdout);
 }
 
 /**
@@ -478,7 +458,7 @@ async function checkOpenPrVersions(
     const blocking: number[] = [];
     unreadable.forEach((entry, index) => {
         const changed = changedFiles[index];
-        if (changed !== undefined && changed !== null && !unreadablePullRequestBlocksRelease(changed.files, changed.deleted)) {
+        if (changed !== undefined && changed !== null && !unreadablePullRequestBlocksRelease(changed)) {
             exempt.push(entry.number);
         } else {
             blocking.push(entry.number);
